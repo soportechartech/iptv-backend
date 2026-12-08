@@ -762,6 +762,7 @@ async function ownerContent(el, q) {
   el.innerHTML = `<div class="top"><h2>Contenido</h2>
       <div class="row-acts shrink">
         <button class="btn primary" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button>
+        ${hasAnything ? '<button class="btn" data-act="enrichCatalogModal">✨ Portadas TMDB</button>' : ''}
         ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
       </div></div>
 
@@ -798,6 +799,7 @@ async function ownerContent(el, q) {
           <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
           <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
           <td data-l="Acciones"><span class="row-acts">
+            ${i.type !== 'live' ? `<button class="btn sm" data-act="enrichItem" data-id="${i.id}" title="Buscar portada, sinopsis y reparto en TMDB">✨ TMDB</button>` : ''}
             <button class="btn sm" data-act="moveItemsModal" data-id="${i.id}" title="Mover a otra categoría">📂 Mover</button>
             <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
             <button class="btn sm danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
@@ -946,6 +948,12 @@ ACT.itemForm = (d) => {
       <div data-itype="movie" class="${it.type === 'movie' ? '' : 'hidden'}">
         <label>Año (opcional)</label><input name="year" maxlength="10" value="${esc(m.year ?? '')}" placeholder="Ej: 2025">
       </div>
+      <div data-itype="vod" class="${it.type === 'live' ? 'hidden' : ''}">
+        <label>Sinopsis / descripción (opcional — se completa sola con TMDB)</label>
+        <textarea name="overview" rows="3" maxlength="1200" placeholder="Se busca automáticamente en internet si configuraste TMDB…">${esc(m.overview || '')}</textarea>
+        <label>Reparto (opcional, separado por coma)</label>
+        <input name="cast" value="${esc(Array.isArray(m.cast) ? m.cast.join(', ') : (m.cast || ''))}" placeholder="Ej: Keanu Reeves, Laurence Fishburne, Carrie-Anne Moss">
+      </div>
       <div class="row" style="margin-top:6px">
         <label class="check"><input type="checkbox" name="featured" ${it.featured ? 'checked' : ''}> ★ Destacado en Inicio</label>
         <label class="check"><input type="checkbox" name="hidden" ${it.hidden ? 'checked' : ''}> En mantenimiento (oculto)</label>
@@ -971,7 +979,10 @@ LIVE.itemForm = (f) => {
   const d = formData(f);
   const placeholders = { live: 'Ej: ESPN HD', movie: 'Ej: Matrix', series: 'Ej: Mi Serie S01E01' };
   f.elements.title.placeholder = placeholders[d.type] || 'Nombre';
-  $$('[data-itype]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.itype !== d.type));
+  $$('[data-itype]', f).forEach((x) => {
+    const show = x.dataset.itype === 'vod' ? d.type !== 'live' : x.dataset.itype === d.type;
+    x.classList.toggle('hidden', !show);
+  });
   const sel = $('#itemCatSel', f);
   if (d.type !== f.dataset.curType) {
     f.dataset.curType = d.type;
@@ -1001,12 +1012,12 @@ FORM.item = async (d) => {
     body.categoryName = d.categoryName;
   }
   if (d.type === 'series') {
-    body.metadata = {};
+    body.metadata = { overview: d.overview || '', cast: d.cast || '' };
     if (d.series) body.metadata.series = d.series;
     if (d.season) body.metadata.season = Number(d.season);
     if (d.episode) body.metadata.episode = Number(d.episode);
   } else if (d.type === 'movie') {
-    body.metadata = { year: d.year || null };
+    body.metadata = { year: d.year || '', overview: d.overview || '', cast: d.cast || '' };
   }
   const saved = d.id
     ? await PATCH(`/api/owner/catalog/items/${d.id}`, body)
@@ -1225,6 +1236,31 @@ FORM.appVersion = async (d) => {
   toast('Versión publicada ✔', 'ok'); render();
 };
 
+ACT.enrichItem = async (d) => {
+  toast('Buscando portada, sinopsis y reparto en TMDB…');
+  const r = await POST(`/api/owner/catalog/items/${d.id}/enrich`, { force: true });
+  if (!r.found) { toast('No se encontró coincidencia en TMDB para ese título', 'bad'); return; }
+  toast(`Actualizado ✔${r.tmdb?.year ? ` (${r.tmdb.year})` : ''}${r.tmdb?.cast?.length ? ` · ${r.tmdb.cast.length} actores` : ''}`, 'ok');
+  render();
+};
+
+ACT.enrichCatalogModal = () => openModal('✨ Portadas y sinopsis automáticas (TMDB)', `<form data-form="enrichCatalog">
+  <p class="small muted">Busca gratis en TMDB la portada, sinopsis en español, año, puntuación y reparto de tus películas o series.</p>
+  <label>Qué actualizar</label>${seg('type', [['movie', '🎬 Películas'], ['series', '🎞️ Series']], 'movie')}
+  <label>Cantidad máxima por tanda</label><input name="limit" type="number" min="1" max="100" value="40">
+  <label class="check"><input type="checkbox" name="force"> Reemplazar también las que ya tienen portada y sinopsis</label>
+  <div class="hint">Necesitás pegar tu clave gratuita de TMDB en <b>Ajustes</b> (se obtiene gratis en themoviedb.org).</div>
+  <button class="btn primary block" type="submit">✨ Buscar y actualizar ahora</button>
+</form>`);
+
+FORM.enrichCatalog = async (d) => {
+  toast('Actualizando desde TMDB… puede tardar unos segundos');
+  const r = await POST('/api/owner/catalog/enrich', { type: d.type, force: d.force, limit: Number(d.limit) || 40 });
+  closeModal();
+  toast(`Listo ✔ ${r.enriched} actualizados de ${r.checked}${r.notFound ? ` (${r.notFound} sin coincidencia)` : ''}`, 'ok');
+  render();
+};
+
 // ---------- Ajustes ----------
 const WA_VARS = ['{marca}', '{plan}', '{usuario}', '{clave}', '{pantallas}', '{vencimiento}', '{apk_url}', '{downloader_code}', '{activar_url}'];
 async function ownerSettings(el) {
@@ -1241,6 +1277,9 @@ async function ownerSettings(el) {
         <div><label>Avisar saldo bajo desde (créditos)</label><input name="low_balance_threshold" type="number" min="0" value="${s.low_balance_threshold ?? 2}"></div></div>
       <div class="row"><div><label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}"></div>
         <div><label>Código Downloader</label><input name="downloader_code" value="${esc(s.downloader_code || '')}"></div></div>
+      <label>Clave gratuita de TMDB (portadas, sinopsis y reparto automático de películas/series)</label>
+      <input name="tmdb_api_key" autocomplete="off" value="${esc(s.tmdb_api_key || '')}" placeholder="Pegá acá tu API Key o Token de lectura de themoviedb.org">
+      <div class="hint">100% gratis en themoviedb.org → Configuración → API. Al cargarla, las películas nuevas se completan solas.</div>
       <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
       <div class="top" style="margin-bottom:6px">
         <h3 style="margin:0;flex:1">💬 Plantilla de Ficha WhatsApp</h3>
@@ -1294,6 +1333,7 @@ FORM.settings = async (d) => {
     brand_name: d.brand_name, days_per_credit: Number(d.days_per_credit), default_daily_demo_limit: Number(d.default_daily_demo_limit),
     credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 }, demo_hours_allowed: hours, low_balance_threshold: Number(d.low_balance_threshold),
     apk_download_url: d.apk_download_url, downloader_code: d.downloader_code,
+    tmdb_api_key: d.tmdb_api_key || '',
     whatsapp_template: d.whatsapp_template || '',
   });
   $('#brandName').textContent = S.settings.brand_name;

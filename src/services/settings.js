@@ -9,6 +9,7 @@ export async function getSettings(force = false) {
   const r = await q('select key, value from settings');
   const map = Object.fromEntries(r.rows.map((row) => [row.key, row.value]));
   if (typeof map.whatsapp_template !== 'string') map.whatsapp_template = '';
+  if (typeof map.tmdb_api_key !== 'string') map.tmdb_api_key = '';
   map.default_whatsapp_template = DEFAULT_WHATSAPP_TEMPLATE;
   cache = map;
   cachedAt = Date.now();
@@ -25,6 +26,7 @@ const VALIDATORS = {
   downloader_code: (v) => typeof v === 'string',
   web_tv_url: (v) => typeof v === 'string',
   whatsapp_template: (v) => typeof v === 'string' && v.length <= 2000,
+  tmdb_api_key: (v) => typeof v === 'string' && v.length <= 500,
   low_balance_threshold: (v) => Number.isInteger(v) && v >= 0,
 };
 

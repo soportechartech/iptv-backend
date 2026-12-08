@@ -52,7 +52,7 @@ export default async function clientRoutes(app) {
     priv.get('/api/home', async (req) => {
       await assertCanWatch(req.customer.id);
       const [cont, featured, favs, liveRows, movieRows, seriesCats, ann, app] = await Promise.all([
-        q(`select i.id, i.type, i.title, i.logo_url as logo, p.position_s, p.duration_s, p.updated_at
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata, p.position_s, p.duration_s, p.updated_at
              from watch_progress p join catalog_items i on i.id=p.item_id join catalog_categories c on c.id=i.category_id
             where p.customer_id=$1 and not i.hidden and not c.hidden and i.type=c.type and i.type<>'live'
               and (p.duration_s is null or p.position_s < p.duration_s * 0.95)
@@ -61,7 +61,7 @@ export default async function clientRoutes(app) {
              from catalog_items i join catalog_categories c on c.id=i.category_id
             where i.featured and not i.hidden and not c.hidden and i.type=c.type
             order by i.sort_order, i.updated_at desc limit 30`),
-        q(`select i.id, i.type, i.title, i.logo_url as logo
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata
              from favorites f join catalog_items i on i.id=f.item_id join catalog_categories c on c.id=i.category_id
             where f.customer_id=$1 and not i.hidden and not c.hidden and i.type=c.type
             order by f.created_at desc`, [req.customer.id]),

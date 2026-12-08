@@ -455,5 +455,53 @@ await step('Etapa 5: Web App (/tv) deshabilitada temporalmente y redirige a desc
   assert.equal(rootTv.headers.get('location'), '/panel/');
 });
 
+await step('Etapa 12: enriquecimiento automático TMDB (portada, sinopsis, año, puntuación y reparto)', async () => {
+  const { cleanTitleForSearch } = await import('../src/services/tmdb.js');
+  assert.deepEqual(cleanTitleForSearch('The Matrix (1999) 1080p LAT [HD]'), { query: 'The Matrix', year: '1999' });
+  assert.deepEqual(cleanTitleForSearch('Breaking Bad S01E02 720p DUAL'), { query: 'Breaking Bad', year: null });
+
+  const mov = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: 'The Matrix (1999) 1080p LAT', sourceUrl: `https://origen.example.com/vod/${P}/matrix.mp4`, categoryName: `${P} Ciencia Ficcion` },
+  });
+  assert.equal(mov.status, 200, JSON.stringify(mov.body));
+
+  // Sin clave configurada devuelve 400 claro
+  const noKey = await call('POST', `/api/owner/catalog/items/${mov.body.id}/enrich`, { token: owner, body: {} });
+  assert.equal(noKey.status, 400); assert.equal(noKey.body.error, 'tmdb_not_configured');
+
+  // Si hay servidor mock TMDB (TMDB_BASE_URL local en pruebas), validar enriquecimiento completo end-to-end
+  if (process.env.TMDB_BASE_URL && process.env.TMDB_BASE_URL.includes('127.0.0.1')) {
+    await call('PUT', '/api/owner/settings', { token: owner, body: { tmdb_api_key: 'mock-free-key-123' } });
+    const enr = await call('POST', `/api/owner/catalog/items/${mov.body.id}/enrich`, { token: owner, body: { force: true } });
+    assert.equal(enr.status, 200, JSON.stringify(enr.body));
+    assert.equal(enr.body.found, true);
+    assert.ok(enr.body.item.logo_url.includes('image.tmdb.org/t/p/w500/matrix.jpg'), enr.body.item.logo_url);
+    assert.ok(enr.body.item.metadata.overview.includes('realidad simulada'));
+    assert.deepEqual(enr.body.item.metadata.cast, ['Keanu Reeves', 'Laurence Fishburne', 'Carrie-Anne Moss']);
+    assert.equal(enr.body.item.metadata.year, '1999');
+    assert.equal(enr.body.item.metadata.rating, '8.7');
+
+    // Verificar que la app recibe portada, sinopsis y reparto en /api/catalog y /api/home
+    const h = await call('GET', '/api/home', { token: tv });
+    const mHome = h.body.movies.find((x) => x.id === mov.body.id);
+    assert.ok(mHome && mHome.metadata.overview.includes('realidad simulada'), JSON.stringify(mHome));
+    assert.ok(mHome.metadata.cast.includes('Keanu Reeves'));
+
+    // Probar lote sobre una segunda película sin portada
+    const mov2 = await call('POST', '/api/owner/catalog/items', {
+      token: owner,
+      body: { type: 'movie', title: 'Inception 4K', sourceUrl: `https://origen.example.com/vod/${P}/inception.mp4`, categoryId: mov.body.category_id },
+    });
+    assert.equal(mov2.status, 200);
+    const batch = await call('POST', '/api/owner/catalog/enrich', { token: owner, body: { type: 'movie', force: true, limit: 10 } });
+    assert.equal(batch.status, 200, JSON.stringify(batch.body));
+    assert.ok(batch.body.enriched >= 1, JSON.stringify(batch.body));
+
+    await call('PUT', '/api/owner/settings', { token: owner, body: { tmdb_api_key: '' } });
+  }
+  await call('DELETE', `/api/owner/catalog/categories/${mov.body.category_id}`, { token: owner });
+});
+
 console.log(`\n${passed} pruebas OK`);
 await pool.end();

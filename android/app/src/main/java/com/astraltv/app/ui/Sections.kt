@@ -385,6 +385,37 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
 // ---------------- Fichas ----------------
 
 @Composable
+private fun VodMetaBlock(year: String?, rating: String?, genres: List<String>, overview: String?, cast: List<String>, compact: Boolean = false) {
+    val metaLine = buildList {
+        if (!year.isNullOrBlank()) add(year)
+        if (!rating.isNullOrBlank()) add("★ $rating")
+        if (genres.isNotEmpty()) add(genres.joinToString(" · "))
+    }.joinToString("  •  ")
+    if (metaLine.isNotBlank()) {
+        Text(metaLine, color = AstralColors.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+    if (!overview.isNullOrBlank()) {
+        Text(
+            overview,
+            color = AstralColors.Text,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+            maxLines = if (compact) 4 else 12,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (cast.isNotEmpty()) {
+        Text(
+            "Reparto: ${cast.joinToString(", ")}",
+            color = AstralColors.Muted,
+            fontSize = 13.sp,
+            maxLines = if (compact) 2 else 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 fun MovieDetail(item: Item, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -394,6 +425,7 @@ fun MovieDetail(item: Item, onBack: () -> Unit) {
     LaunchedEffect(item.id) { runCatching { first.requestFocus() } }
 
     DetailLayout(item.title, item.logo) {
+        VodMetaBlock(item.year, item.rating, item.genres, item.overview, item.cast)
         if (pos > 30) Text("Viste hasta ${fmtTime(pos)}", color = AstralColors.Muted, fontSize = 15.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AButton(if (pos > 30) "▶ Continuar" else "▶ Reproducir", {
@@ -426,6 +458,7 @@ fun SeriesDetail(series: Series, onBack: () -> Unit) {
     }
 
     DetailLayout(series.title, series.logo, scroll = false) {
+        VodMetaBlock(series.year, series.rating, series.genres, series.overview, series.cast, compact = true)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (lastSeen != null) AButton("▶ Seguir viendo", { play(lastSeen) }, Modifier.focusRequester(first))
             else AButton("▶ Ver desde el principio", { all.firstOrNull()?.let { play(it) } }, Modifier.focusRequester(first))

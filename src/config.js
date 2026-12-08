@@ -25,6 +25,9 @@ export const config = {
   apkDir: process.env.APK_DIR ?? `${process.cwd()}/apk`,
   // Web App (/tv) deshabilitada temporalmente para cuidar recursos del servidor (poner ENABLE_WEB_TV=true para reactivar)
   enableWebTv: process.env.ENABLE_WEB_TV === 'true',
+  // Clave gratuita de TMDB (opcional acá o configurable desde Ajustes del panel)
+  tmdbApiKey: (process.env.TMDB_API_KEY ?? '').trim(),
+  tmdbBaseUrl: (process.env.TMDB_BASE_URL ?? 'https://api.themoviedb.org/3').replace(/\/$/, ''),
   timezone: 'America/Argentina/Buenos_Aires',
 };
 

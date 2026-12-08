@@ -8,6 +8,7 @@ import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
 import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems } from '../services/catalog.js';
+import { enrichCatalogItem, enrichCatalogBatch } from '../services/tmdb.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
 const MANUAL_SOURCES = ['manual_transfer', 'manual_cash', 'manual_usdt', 'manual_adjust', 'bonus'];
@@ -184,6 +185,8 @@ export default async function ownerRoutes(app) {
   });
   app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
   app.post('/api/owner/catalog/items/move', async (req) => moveCatalogItems(req.body ?? {}));
+  app.post('/api/owner/catalog/items/:id/enrich', async (req) => enrichCatalogItem(req.params.id, { force: req.body?.force !== false }));
+  app.post('/api/owner/catalog/enrich', async (req) => enrichCatalogBatch(req.body ?? {}));
   app.patch('/api/owner/catalog/items/:id', async (req) => updateCatalogItem(req.params.id, req.body ?? {}));
   app.delete('/api/owner/catalog/items', async (req) => {
     const src = { ...(req.query ?? {}), ...(req.body ?? {}) };

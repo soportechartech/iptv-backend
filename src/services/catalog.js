@@ -1,5 +1,6 @@
 import { q, tx } from '../db.js';
 import { HttpError } from '../errors.js';
+import { scheduleAutoEnrich, scheduleAutoEnrichBatch } from './tmdb.js';
 
 // Parser M3U/M3U8 extendido: #EXTINF:-1 tvg-id="" tvg-logo="" group-title="",Nombre
 export function parseM3U(text) {
@@ -110,6 +111,9 @@ export async function importM3U({
       hidden = h.rowCount;
     }
     return { entries: entries.length, inserted, updated, hidden, categories: catIds.size };
+  }).then((res) => {
+    if (defaultType === 'movie' || defaultType === 'series') scheduleAutoEnrichBatch(defaultType);
+    return res;
   });
 }
 
@@ -142,9 +146,23 @@ function cleanMetadata(type, title, rawMeta) {
       if (!Number.isInteger(e) || e < 1 || e > 9999) throw new HttpError(400, 'invalid_episode', 'El episodio debe ser un número entero mayor a 0');
       meta.episode = e;
     } else if (auto.episode) meta.episode = auto.episode; else delete meta.episode;
-  } else if (type === 'movie') {
-    const y = String(meta.year ?? '').trim();
-    if (y) meta.year = y.slice(0, 10); else delete meta.year;
+  }
+  if (type === 'movie' || type === 'series') {
+    if (meta.year !== undefined) {
+      const y = String(meta.year ?? '').trim();
+      if (y) meta.year = y.slice(0, 10); else delete meta.year;
+    }
+    if (meta.overview !== undefined) {
+      const ov = String(meta.overview ?? '').trim();
+      if (ov) meta.overview = ov.slice(0, 1200); else delete meta.overview;
+    }
+    if (meta.cast !== undefined) {
+      const arr = Array.isArray(meta.cast)
+        ? meta.cast
+        : String(meta.cast ?? '').split(',').map((x) => x.trim());
+      const cleaned = arr.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 10);
+      if (cleaned.length) meta.cast = cleaned; else delete meta.cast;
+    }
   }
   return meta;
 }
@@ -205,6 +223,11 @@ export async function createCatalogItem(body = {}) {
       if (err.code === '23505') throw new HttpError(409, 'source_url_taken', 'Ya existe un contenido con esa URL de origen');
       throw err;
     }
+  }).then((created) => {
+    if ((type === 'movie' || type === 'series') && (!created.logo_url || !created.metadata?.overview)) {
+      scheduleAutoEnrich(created.id);
+    }
+    return created;
   });
 }
 
@@ -425,8 +448,25 @@ export async function clientCatalog(type) {
       const series = new Map();
       for (const it of cat.items) {
         const name = it.metadata?.series ?? it.title;
-        if (!series.has(name)) series.set(name, { title: name, logo: it.logo, seasons: {} });
+        if (!series.has(name)) {
+          series.set(name, {
+            title: name,
+            logo: it.logo,
+            overview: it.metadata?.overview ?? null,
+            cast: Array.isArray(it.metadata?.cast) ? it.metadata.cast : [],
+            year: it.metadata?.year ?? null,
+            rating: it.metadata?.rating ?? null,
+            genres: Array.isArray(it.metadata?.genres) ? it.metadata.genres : [],
+            seasons: {},
+          });
+        }
         const s = series.get(name);
+        if (!s.logo && it.logo) s.logo = it.logo;
+        if (!s.overview && it.metadata?.overview) s.overview = it.metadata.overview;
+        if (!s.cast.length && Array.isArray(it.metadata?.cast)) s.cast = it.metadata.cast;
+        if (!s.year && it.metadata?.year) s.year = it.metadata.year;
+        if (!s.rating && it.metadata?.rating) s.rating = it.metadata.rating;
+        if (!s.genres.length && Array.isArray(it.metadata?.genres)) s.genres = it.metadata.genres;
         const season = it.metadata?.season ?? 1;
         (s.seasons[season] ??= []).push({ id: it.id, title: it.title, episode: it.metadata?.episode ?? null });
       }
