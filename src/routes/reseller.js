@@ -20,7 +20,7 @@ export default async function resellerRoutes(app) {
     return {
       id: u.id, username: u.username, displayName: u.display_name, status: u.status, creditBalance: u.credit_balance,
       demos: { today: await demosToday(u.id), dailyLimit: limit, hoursAllowed: s.demo_hours_allowed },
-      creditCostByScreens: s.credit_cost_by_screens, daysPerCredit: s.days_per_credit, expiringIn72h: exp,
+      creditCostByScreens: { 1: 1, 2: 1, 3: 1 }, daysPerCredit: s.days_per_credit, expiringIn72h: exp,
     };
   });
 

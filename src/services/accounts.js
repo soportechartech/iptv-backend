@@ -9,8 +9,8 @@ import { normUsername, checkPassword, randomPassword, intIn, todayAR } from '../
 
 const DAY = 86400000;
 
-export function creditCost(settings, maxScreens, months) {
-  return (settings.credit_cost_by_screens?.[String(maxScreens)] ?? 1) * months;
+export function creditCost(_settings, _maxScreens, months) {
+  return months;
 }
 
 // Vista pública de un cliente (sin hash)

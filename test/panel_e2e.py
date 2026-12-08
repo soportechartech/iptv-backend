@@ -43,7 +43,8 @@ with sync_playwright() as p:
     pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra y ve el Inicio')
     # Ajustes
     pg.click('nav a[href="#/ajustes"]'); pg.wait_for_selector('form[data-form=settings]')
-    pg.fill('input[name=brand_name]','MiTV'); pg.fill('input[name=c3]','2'); pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, 3 pantallas = 2 créditos)')
+    assert pg.locator('input[name=c3]').count() == 0, 'Etapa 3: no debe haber recargo por pantallas'
+    pg.fill('input[name=brand_name]','MiTV'); pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, hasta 3 pantallas sin recargo)')
     # Packs
     pg.click('nav a[href="#/packs"]'); pg.wait_for_selector('text=Nuevo pack')
     for name,tier,cr,price in [('Pack Inicial','Inicial',10,30000),('Pack Plata','Plata',30,75000),('Pack Oro','Oro',100,200000)]:

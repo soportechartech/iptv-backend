@@ -120,6 +120,20 @@ await step('Etapa 1: cambiar pantallas sin renovar, Owner 12m + 1m = 13m y fecha
   assert.equal(rExpForbidden.status, 403);
 });
 
+await step('Etapa 3: pantallas sin recargo de créditos (1-3 pantallas = 1 crédito/mes, >3 rechazado)', async () => {
+  // Aunque en settings hubiera recargo heredado, 3 pantallas siempre cuestan 1 crédito por mes
+  await call('PUT', '/api/owner/settings', { token: owner, body: { credit_cost_by_screens: { 1: 1, 2: 2, 3: 3 } } });
+  const before = (await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance;
+  const r3 = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}tres`, kind: 'monthly', months: 1, maxScreens: 3 } });
+  assert.equal(r3.status, 200, JSON.stringify(r3.body));
+  assert.equal(r3.body.creditBalance, before - 1, '3 pantallas debe descontar solo 1 crédito');
+  const r4 = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}cuatro`, kind: 'monthly', months: 1, maxScreens: 4 } });
+  assert.equal(r4.status, 400, 'máximo 3 pantallas');
+  // Reponer el crédito usado para no alterar los pasos siguientes
+  await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: 1, source: 'manual_adjust', note: 'Restauro test etapa 3' } });
+  await call('PUT', '/api/owner/settings', { token: owner, body: { credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 } } });
+});
+
 await step('Sin saldo: no permite crear cuentas mensuales', async () => {
   await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: -7, source: 'manual_adjust', note: 'Test vaciado' } });
   const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}sinsaldo`, kind: 'monthly' } });

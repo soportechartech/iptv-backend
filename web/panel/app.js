@@ -104,9 +104,8 @@ function badgeCustomer(c) {
   return '<span class="badge ok">Activo</span>';
 }
 const loading = () => '<div class="empty">Cargando…</div>';
-function costOf(screens, months) {
-  const map = S.me?.creditCostByScreens || S.settings?.credit_cost_by_screens || { 1: 1, 2: 1, 3: 1 };
-  return (map[String(screens)] ?? 1) * months;
+function costOf(_screens, months) {
+  return Number(months) || 1;
 }
 function waLink(text, phone) {
   const p = String(phone || '').replace(/\D/g, '');
@@ -487,7 +486,7 @@ async function resellerHome(el) {
       <button class="btn" data-act="pairPick">📺 Vincular una TV</button>
     </div>
     <div class="card"><h3>⏰ Por vencer en 72 hs</h3>${exp.length ? customersTable(exp) : '<div class="empty">Ninguno por ahora 👌</div>'}</div>
-    <p class="small muted">1 crédito = ${m.daysPerCredit} días · costo por pantallas: ${Object.entries(m.creditCostByScreens).map(([k, v]) => `${k} pant. = ${v}`).join(' · ')}</p>`;
+    <p class="small muted">1 crédito = ${m.daysPerCredit} días · hasta 3 pantallas simultáneas incluidas sin recargo de créditos</p>`;
 }
 ACT.pairPick = async () => {
   const rows = await GET(`${custBase()}?filter=active&limit=500`);
@@ -1218,14 +1217,12 @@ FORM.appVersion = async (d) => {
 // ---------- Ajustes ----------
 async function ownerSettings(el) {
   const s = S.settings = await GET('/api/owner/settings');
-  const c = s.credit_cost_by_screens || {};
   el.innerHTML = `<div class="top"><h2>Ajustes del negocio</h2></div>
     <form class="card" data-form="settings" style="max-width:640px">
       <label>Nombre de la marca (aparece en la ficha y en las apps)</label><input name="brand_name" required maxlength="60" value="${esc(s.brand_name)}">
       <div class="row"><div><label>Días por crédito</label><input name="days_per_credit" type="number" min="1" max="366" value="${s.days_per_credit}"></div>
         <div><label>Demos por día por revendedor</label><input name="default_daily_demo_limit" type="number" min="0" value="${s.default_daily_demo_limit}"></div></div>
-      <label>Créditos por mes según pantallas</label>
-      <div class="row"><div><label>1 pantalla</label><input name="c1" type="number" min="1" max="10" value="${c['1'] ?? 1}"></div><div><label>2 pantallas</label><input name="c2" type="number" min="1" max="10" value="${c['2'] ?? 1}"></div><div><label>3 pantallas</label><input name="c3" type="number" min="1" max="10" value="${c['3'] ?? 1}"></div></div>
+      <div class="hint">Pantallas simultáneas: hasta 3 pantallas por cliente incluidas sin recargo de créditos.</div>
       <div class="row"><div><label>Duraciones de demo (horas, separadas por coma)</label><input name="demo_hours_allowed" value="${esc((s.demo_hours_allowed || []).join(', '))}"></div>
         <div><label>Avisar saldo bajo desde (créditos)</label><input name="low_balance_threshold" type="number" min="0" value="${s.low_balance_threshold ?? 2}"></div></div>
       <label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}">
@@ -1237,7 +1234,7 @@ FORM.settings = async (d) => {
   if (!hours.length || hours.some((h) => !Number.isInteger(h) || h < 1 || h > 24)) throw new Error('Duraciones de demo: números enteros de 1 a 24, separados por coma');
   S.settings = await PUT('/api/owner/settings', {
     brand_name: d.brand_name, days_per_credit: Number(d.days_per_credit), default_daily_demo_limit: Number(d.default_daily_demo_limit),
-    credit_cost_by_screens: { 1: Number(d.c1), 2: Number(d.c2), 3: Number(d.c3) }, demo_hours_allowed: hours, low_balance_threshold: Number(d.low_balance_threshold),
+    credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 }, demo_hours_allowed: hours, low_balance_threshold: Number(d.low_balance_threshold),
     apk_download_url: d.apk_download_url, downloader_code: d.downloader_code, web_tv_url: d.web_tv_url,
   });
   $('#brandName').textContent = S.settings.brand_name;
