@@ -60,6 +60,7 @@ const TV_DISABLED_HTML = `<!doctype html>
 </head>
 <body>
   <div class="card">
+    <img src="/panel/logo.png" alt="AstralTV" style="width:64px;height:64px;border-radius:14px;margin-bottom:10px">
     <div class="badge">AstralTV</div>
     <h1>Versión web pausada</h1>
     <p>Para ofrecerte la mejor estabilidad, el reproductor web está deshabilitado temporalmente. Descargá nuestra app oficial para Android, TV Box, Android TV y Fire TV.</p>

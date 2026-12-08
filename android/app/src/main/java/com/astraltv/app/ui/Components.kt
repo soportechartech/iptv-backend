@@ -1,6 +1,7 @@
 package com.astraltv.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,12 +34,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import com.astraltv.app.R
 
 /**
  * Elemento que se puede elegir con el control remoto (flechas + OK) o con el dedo.
@@ -180,8 +183,13 @@ fun Message(title: String, body: String? = null, modifier: Modifier = Modifier, 
 
 @Composable
 fun BrandMark(name: String, size: Int = 28) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("✦", color = AstralColors.Accent, fontSize = size.sp)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Image(
+            painter = painterResource(R.drawable.astral_logo),
+            contentDescription = name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size((size + 10).dp),
+        )
         val base = if (name.endsWith("TV")) name.dropLast(2) else name
         Row {
             Text(base, color = AstralColors.Text, fontSize = size.sp, fontWeight = FontWeight.Bold)
