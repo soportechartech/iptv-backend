@@ -1,2 +1,6 @@
 node_modules/
 .env
+dump.rdb
+*.rdb
+# APKs publicados en la netbook (se sirven en /apk/)
+apk/

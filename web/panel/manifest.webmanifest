@@ -1,2 +1,2 @@
-{ "name": "Panel IPTV", "short_name": "Panel", "start_url": "/panel/", "display": "standalone", "background_color": "#0f1218", "theme_color": "#0f1218",
+{ "name": "AstralTV · Panel", "short_name": "AstralTV", "start_url": "/panel/", "display": "standalone", "background_color": "#0f1218", "theme_color": "#0f1218",
   "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }] }

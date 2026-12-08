@@ -63,7 +63,7 @@ systemctl restart redis-server
 echo "==> Usuario de sistema y código"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin "$APP_USER"
 mkdir -p "$APP_DIR"
-rsync -a --delete --exclude node_modules --exclude .env --exclude .git "$SRC_DIR"/ "$APP_DIR"/
+rsync -a --delete --exclude node_modules --exclude .env --exclude .git --exclude apk --exclude android "$SRC_DIR"/ "$APP_DIR"/
 cd "$APP_DIR"
 npm ci --omit=dev --no-audit --no-fund
 

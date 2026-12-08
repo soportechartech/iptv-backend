@@ -202,7 +202,7 @@ async function boot() {
       S.me = await GET('/api/reseller/me');
     }
   } catch (err) { if (S.token) toast(err.message, 'bad'); if (!S.me) { logout(); return; } }
-  const brand = S.settings?.brand_name || 'Panel';
+  const brand = S.settings?.brand_name || 'AstralTV';
   document.title = `${brand} · Panel`;
   $('#brandName').textContent = brand;
   const who = `${isOwner() ? 'Administrador' : 'Revendedor'} · ${S.me.username}`;

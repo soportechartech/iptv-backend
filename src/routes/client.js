@@ -6,7 +6,8 @@ import { HttpError } from '../errors.js';
 import { assertCanWatch } from '../services/accounts.js';
 import { acquireScreen, releaseScreen, holdsScreen } from '../services/screens.js';
 import { startPairing, pollPairing, activatePairing, guardAttempts, upsertDevice } from '../services/pairing.js';
-import { clientCatalog, getPlayableItem, resolveStreamUrl } from '../services/catalog.js';
+import { clientCatalog, getPlayableItem, resolveStreamUrl, streamFormat } from '../services/catalog.js';
+import { getSettings } from '../services/settings.js';
 import { randomToken } from '../util.js';
 
 export default async function clientRoutes(app) {
@@ -75,7 +76,7 @@ export default async function clientRoutes(app) {
       await redis.set(`ticket:${ticket}`, JSON.stringify({ itemId: item.id, customerId: req.customer.id, deviceId: req.deviceId }), 'EX', ttl);
       q('update devices set last_seen_at=now() where id=$1', [req.deviceId]).catch(() => {});
       return {
-        streamUrl: `${config.publicBaseUrl}/s/${ticket}`, ticketExpiresIn: ttl, subscriptionExpiresAt: sub.expires_at,
+        streamUrl: `${config.publicBaseUrl}/s/${ticket}`, format: streamFormat(item), ticketExpiresIn: ttl, subscriptionExpiresAt: sub.expires_at,
         heartbeatEverySeconds: config.heartbeatSeconds, screens,
       };
     });
@@ -107,6 +108,12 @@ export default async function clientRoutes(app) {
     const item = await getPlayableItem(t.itemId);
     reply.header('Cache-Control', 'no-store');
     return reply.redirect(resolveStreamUrl(item), 302);
+  });
+
+  // Público: nombre de la marca para las apps (pantalla de código, títulos)
+  app.get('/api/brand', async () => {
+    const s = await getSettings();
+    return { name: s.brand_name ?? 'AstralTV' };
   });
 
   app.get('/api/app/latest', async () => (await q('select version_code, version_name, apk_url, mandatory, notes from app_versions order by version_code desc limit 1')).rows[0] ?? null);
