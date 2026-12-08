@@ -137,7 +137,12 @@ fun MainScreen(onLogout: () -> Unit) {
                 is Detail.Movie -> MovieDetail(d.item, onBack = { detail = null })
                 is Detail.Show -> SeriesDetail(d.series, onBack = { detail = null })
                 null -> when (section) {
-                    Section.Home -> HomeSection(open, onRetry = { reload++ })
+                    Section.Home -> HomeSection(
+                        open = open,
+                        openSeries = { detail = Detail.Show(it) },
+                        onGoSection = { section = it; detail = null },
+                        onRetry = { reload++ },
+                    )
                     Section.Live -> LiveSection(open)
                     Section.Movies -> VodSection("movie", open = open, openSeries = {})
                     Section.Series -> VodSection("series", open = open, openSeries = { detail = Detail.Show(it) })

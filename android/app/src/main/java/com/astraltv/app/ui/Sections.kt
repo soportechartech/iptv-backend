@@ -87,14 +87,38 @@ private fun rememberCatalog(type: String): Pair<List<Category>?, String?> {
 // ---------------- Inicio ----------------
 
 @Composable
-fun HomeSection(open: (Item, List<Item>) -> Unit, onRetry: () -> Unit) {
+private fun HomeRowHeader(title: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = AstralColors.Text, modifier = Modifier.weight(1f))
+        if (actionLabel != null && onAction != null) {
+            Focusable(onClick = onAction, shape = RoundedCornerShape(999.dp), focusScale = 1.05f) {
+                Text(
+                    actionLabel,
+                    color = AstralColors.Accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.background(AstralColors.Panel).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeSection(
+    open: (Item, List<Item>) -> Unit,
+    openSeries: (Series) -> Unit,
+    onGoSection: (Section) -> Unit,
+    onRetry: () -> Unit,
+) {
     val home = Store.home ?: return Loading()
     val favs = home.favorites.filter { Store.favorites[it.id] == true }
-    val rails = listOf(
-        "Seguir viendo" to home.continueWatching,
-        "Mis favoritos" to favs,
-        "Destacados" to home.featured,
-    ).filter { it.second.isNotEmpty() }
+    val hasAny = home.continueWatching.isNotEmpty() || favs.isNotEmpty() ||
+        home.liveChannels.isNotEmpty() || home.movies.isNotEmpty() || home.series.isNotEmpty()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         items(home.announcements) { a ->
@@ -103,18 +127,59 @@ fun HomeSection(open: (Item, List<Item>) -> Unit, onRetry: () -> Unit) {
                     .background(AstralColors.Accent.copy(alpha = 0.25f)).padding(14.dp),
             ) { Text("📣 $a", color = AstralColors.Text, fontSize = 15.sp) }
         }
-        if (rails.isEmpty()) item {
-            Message("¡Bienvenido a ${Store.brand}!", "Elegí TV en vivo, Películas o Series en el menú.", Modifier.height(320.dp)) {
+        if (!hasAny) item {
+            Message("¡Bienvenido a ${Store.brand}!", "Todavía no hay contenido cargado. Probá actualizar en unos minutos.", Modifier.height(320.dp)) {
                 AButton("Actualizar", onRetry, primary = false)
             }
         }
-        rails.forEach { (title, list) ->
-            item(key = title) {
-                SectionTitle(title)
+        if (home.continueWatching.isNotEmpty()) {
+            item(key = "continueWatching") {
+                HomeRowHeader("Seguir viendo")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
-                    items(list, key = { title + it.id }) { it ->
-                        if (it.type == "live") ChannelCard(it.title, it.logo, { open(it, list) })
-                        else PosterCard(it.title, it.logo, { open(it, list) }, progress = progressOf(it.id))
+                    items(home.continueWatching, key = { "cw_" + it.id }) { it ->
+                        PosterCard(it.title, it.logo, { open(it, home.continueWatching) }, progress = progressOf(it.id))
+                    }
+                }
+            }
+        }
+        if (favs.isNotEmpty()) {
+            item(key = "favorites") {
+                HomeRowHeader("Mis favoritos")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(favs, key = { "fav_" + it.id }) { it ->
+                        if (it.type == "live") ChannelCard(it.title, it.logo, { open(it, favs) })
+                        else PosterCard(it.title, it.logo, { open(it, favs) }, progress = progressOf(it.id))
+                    }
+                }
+            }
+        }
+        // Orden exacto solicitado: 1. TV en vivo -> 2. Películas -> 3. Series
+        if (home.liveChannels.isNotEmpty()) {
+            item(key = "home_live") {
+                HomeRowHeader("TV en vivo", "Ver categorías ›") { onGoSection(Section.Live) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(home.liveChannels, key = { "live_" + it.id }) { ch ->
+                        ChannelCard(ch.title, ch.logo, { open(ch, home.liveChannels) })
+                    }
+                }
+            }
+        }
+        if (home.movies.isNotEmpty()) {
+            item(key = "home_movies") {
+                HomeRowHeader("Películas", "Ver categorías ›") { onGoSection(Section.Movies) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(home.movies, key = { "mov_" + it.id }) { mv ->
+                        PosterCard(mv.title, mv.logo, { open(mv, home.movies) }, progress = progressOf(mv.id))
+                    }
+                }
+            }
+        }
+        if (home.series.isNotEmpty()) {
+            item(key = "home_series") {
+                HomeRowHeader("Series", "Ver categorías ›") { onGoSection(Section.Series) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(home.series, key = { "ser_" + it.title }) { s ->
+                        PosterCard(s.title, s.logo, { openSeries(s) })
                     }
                 }
             }

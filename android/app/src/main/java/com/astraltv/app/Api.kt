@@ -46,6 +46,9 @@ data class Home(
     val continueWatching: List<Item>,
     val featured: List<Item>,
     val favorites: List<Item>,
+    val liveChannels: List<Item> = emptyList(),
+    val movies: List<Item> = emptyList(),
+    val series: List<Series> = emptyList(),
     val announcements: List<String>,
     val latestApp: AppVersion?,
 )
@@ -148,6 +151,9 @@ object Api {
             continueWatching = items(o.optJSONArray("continueWatching")),
             featured = items(o.optJSONArray("featured")),
             favorites = items(o.optJSONArray("favorites")),
+            liveChannels = items(o.optJSONArray("liveChannels")),
+            movies = items(o.optJSONArray("movies")),
+            series = seriesList(o.optJSONArray("series")),
             announcements = o.optJSONArray("announcements").objects().map { it.optString("message") }.filter { it.isNotBlank() },
             latestApp = o.optJSONObject("latestApp")?.let(::appVersion),
         )
@@ -160,19 +166,21 @@ object Api {
                 id = c.optString("id"),
                 name = c.optString("name"),
                 items = items(c.optJSONArray("items")),
-                series = c.optJSONArray("series").objects().map { s ->
-                    Series(
-                        title = s.optString("title"),
-                        logo = s.str("logo"),
-                        seasons = s.optJSONArray("seasons").objects().map { se ->
-                            Season(se.optInt("season", 1), se.optJSONArray("episodes").objects().map { e ->
-                                Item(e.getString("id"), "series", e.optString("title"), s.str("logo"), episode = if (e.isNull("episode")) null else e.optInt("episode"))
-                            })
-                        },
-                    )
-                },
+                series = seriesList(c.optJSONArray("series")),
             )
         }
+    }
+
+    private fun seriesList(arr: JSONArray?): List<Series> = arr.objects().map { s ->
+        Series(
+            title = s.optString("title"),
+            logo = s.str("logo"),
+            seasons = s.optJSONArray("seasons").objects().map { se ->
+                Season(se.optInt("season", 1), se.optJSONArray("episodes").objects().map { e ->
+                    Item(e.getString("id"), "series", e.optString("title"), s.str("logo"), episode = if (e.isNull("episode")) null else e.optInt("episode"))
+                })
+            },
+        )
     }
 
     suspend fun setFavorite(id: String, fav: Boolean) {

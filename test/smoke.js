@@ -209,6 +209,21 @@ await step('Catálogo del cliente: sin source_url y series agrupadas por tempora
   assert.deepEqual(mine.series[0].seasons[0].episodes.map((e) => e.episode), [1, 2]);
 });
 
+await step('Etapa 7: /api/home entrega liveChannels, movies y series separados y sin source_url', async () => {
+  const mv = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: `${P} Peli Home`, sourceUrl: `https://origen.example.com/vod/${P}/homepeli.mp4`, categoryName: `${P} Accion` },
+  });
+  assert.equal(mv.status, 200);
+  const h = await call('GET', '/api/home', { token: tv });
+  assert.equal(h.status, 200, JSON.stringify(h.body));
+  assert.ok(!JSON.stringify(h.body).includes('origen.example.com'), 'home nunca debe exponer source_url');
+  assert.ok(Array.isArray(h.body.liveChannels) && h.body.liveChannels.every((x) => x.type === 'live'));
+  assert.ok(Array.isArray(h.body.movies) && h.body.movies.some((x) => x.title === `${P} Peli Home`) && h.body.movies.every((x) => x.type === 'movie'));
+  assert.ok(Array.isArray(h.body.series) && h.body.series.some((s) => s.title === 'Mi Serie' && Array.isArray(s.seasons)));
+  await call('DELETE', `/api/owner/catalog/categories/${mv.body.category_id}`, { token: owner });
+});
+
 let ticketUrl;
 await step('Tope 2 pantallas: 2 equipos reproducen, el 3ro recibe "Límite alcanzado (2 de 2...)"', async () => {
   const a = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
