@@ -152,9 +152,17 @@ fun MainScreen(onLogout: () -> Unit) {
         }
     }
 
+    val activeCatalogType = when (section) {
+        Section.Live -> "live"
+        Section.Movies -> "movie"
+        Section.Series -> "series"
+        else -> null
+    }
+    val doRefresh: () -> Unit = { scope.launch { runCatching { Store.refreshAll(activeCatalogType) } } }
+
     if (wide) {
         Row(Modifier.fillMaxSize().background(AstralColors.Bg)) {
-            NavRail(section) { section = it; detail = null }
+            NavRail(section, onSelect = { section = it; detail = null }, onRefresh = doRefresh)
             content(Modifier.fillMaxSize().padding(start = 8.dp, end = 16.dp, top = 12.dp))
         }
     } else {
@@ -183,7 +191,7 @@ fun MainScreen(onLogout: () -> Unit) {
 
 /** Menú lateral para TV y pantallas anchas (se recorre con flechas arriba/abajo). */
 @Composable
-private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
+private fun NavRail(current: Section, onSelect: (Section) -> Unit, onRefresh: () -> Unit) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     Column(
@@ -202,8 +210,12 @@ private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
             }
         }
         Box(Modifier.weight(1f))
+        ListRow(onClick = onRefresh) { focused ->
+            Text("↻", color = if (focused || Store.refreshing) AstralColors.Accent else AstralColors.Muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(if (Store.refreshing) "Actualizando…" else "Actualizar", color = if (focused) AstralColors.Text else AstralColors.Muted, fontSize = 14.sp)
+        }
         Store.me?.let { me ->
-            Text(me.username, color = AstralColors.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp))
+            Text(me.username, color = AstralColors.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp, top = 4.dp))
         }
     }
 }

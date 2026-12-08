@@ -25,8 +25,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,13 +75,16 @@ private fun progressOf(id: String): Float {
 @Composable
 private fun isWide() = Device.isTv || LocalConfiguration.current.screenWidthDp >= 600
 
-/** Carga un catálogo (con caché) y maneja error/reintento. */
+/** Carga un catálogo (reactivo al mapa Store.catalogs para reflejar pull-to-refresh al instante). */
 @Composable
 private fun rememberCatalog(type: String): Pair<List<Category>?, String?> {
-    var cats by remember(type) { mutableStateOf(Store.catalogs[type]) }
+    val cats = Store.catalogs[type]
     var error by remember(type) { mutableStateOf<String?>(null) }
-    LaunchedEffect(type) {
-        if (cats == null) try { cats = Store.catalog(type) } catch (e: ApiException) { error = e.message }
+    LaunchedEffect(type, cats == null) {
+        if (cats == null) {
+            error = null
+            try { Store.catalog(type) } catch (e: ApiException) { error = e.message }
+        }
     }
     return cats to error
 }
@@ -108,6 +113,7 @@ private fun HomeRowHeader(title: String, actionLabel: String? = null, onAction: 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeSection(
     open: (Item, List<Item>) -> Unit,
@@ -116,10 +122,16 @@ fun HomeSection(
     onRetry: () -> Unit,
 ) {
     val home = Store.home ?: return Loading()
+    val scope = rememberCoroutineScope()
     val favs = home.favorites.filter { Store.favorites[it.id] == true }
     val hasAny = home.continueWatching.isNotEmpty() || favs.isNotEmpty() ||
         home.liveChannels.isNotEmpty() || home.movies.isNotEmpty() || home.series.isNotEmpty()
 
+    PullToRefreshBox(
+        isRefreshing = Store.refreshing,
+        onRefresh = { scope.launch { runCatching { Store.refreshAll() } } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         items(home.announcements) { a ->
             Box(
@@ -185,30 +197,51 @@ fun HomeSection(
             }
         }
     }
+    }
 }
 
 // ---------------- TV en vivo ----------------
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveSection(open: (Item, List<Item>) -> Unit) {
     val (cats, error) = rememberCatalog("live")
-    if (error != null) return Message("No se pudo cargar", error)
+    val scope = rememberCoroutineScope()
+    if (error != null) return Message("No se pudo cargar", error) {
+        AButton("Reintentar", { scope.launch { runCatching { Store.refreshAll("live") } } }, primary = false)
+    }
     if (cats == null) return Loading()
-    if (cats.isEmpty()) return Message("Todavía no hay canales")
+    if (cats.isEmpty()) return PullToRefreshBox(
+        isRefreshing = Store.refreshing,
+        onRefresh = { scope.launch { runCatching { Store.refreshAll("live") } } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Message("Todavía no hay canales", "Deslizá hacia abajo o tocá Actualizar para recargar.", Modifier.height(320.dp)) {
+                AButton("Actualizar", { scope.launch { runCatching { Store.refreshAll("live") } } }, primary = false)
+            }
+        }
+    }
     var sel by remember { mutableIntStateOf(0) }
     val cat = cats[sel.coerceIn(0, cats.size - 1)]
     val wide = isWide()
 
     val channels: @Composable (Modifier) -> Unit = { m ->
-        LazyColumn(m, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
-            itemsIndexed(cat.items, key = { _, it -> it.id }) { i, it ->
-                ListRow({ open(it, cat.items) }) { focused ->
-                    Text("${i + 1}".padStart(3), color = AstralColors.Muted, fontSize = 15.sp, modifier = Modifier.width(36.dp))
-                    Box(Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)).background(AstralColors.Panel2)) {
-                        Logo(it.logo, it.title, Modifier.fillMaxSize().padding(3.dp), ContentScale.Fit)
+        PullToRefreshBox(
+            isRefreshing = Store.refreshing,
+            onRefresh = { scope.launch { runCatching { Store.refreshAll("live") } } },
+            modifier = m,
+        ) {
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
+                itemsIndexed(cat.items, key = { _, it -> it.id }) { i, it ->
+                    ListRow({ open(it, cat.items) }) { focused ->
+                        Text("${i + 1}".padStart(3), color = AstralColors.Muted, fontSize = 15.sp, modifier = Modifier.width(36.dp))
+                        Box(Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)).background(AstralColors.Panel2)) {
+                            Logo(it.logo, it.title, Modifier.fillMaxSize().padding(3.dp), ContentScale.Fit)
+                        }
+                        Text(it.title, color = AstralColors.Text, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (Store.favorites[it.id] == true) Text("♥", color = AstralColors.Accent)
                     }
-                    Text(it.title, color = AstralColors.Text, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (Store.favorites[it.id] == true) Text("♥", color = AstralColors.Accent)
                 }
             }
         }
@@ -254,12 +287,30 @@ private fun CategoryChips(names: List<String>, selected: Int, onSelect: (Int) ->
 
 private data class Tile(val title: String, val logo: String?, val item: Item?, val series: Series?)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Series) -> Unit) {
     val (cats, error) = rememberCatalog(type)
-    if (error != null) return Message("No se pudo cargar", error)
+    val scope = rememberCoroutineScope()
+    if (error != null) return Message("No se pudo cargar", error) {
+        AButton("Reintentar", { scope.launch { runCatching { Store.refreshAll(type) } } }, primary = false)
+    }
     if (cats == null) return Loading()
-    if (cats.isEmpty()) return Message(if (type == "movie") "Todavía no hay películas" else "Todavía no hay series")
+    if (cats.isEmpty()) return PullToRefreshBox(
+        isRefreshing = Store.refreshing,
+        onRefresh = { scope.launch { runCatching { Store.refreshAll(type) } } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Message(
+                if (type == "movie") "Todavía no hay películas" else "Todavía no hay series",
+                "Deslizá hacia abajo o tocá Actualizar para recargar.",
+                Modifier.height(320.dp),
+            ) {
+                AButton("Actualizar", { scope.launch { runCatching { Store.refreshAll(type) } } }, primary = false)
+            }
+        }
+    }
 
     var sel by remember(type) { mutableIntStateOf(0) }
     var query by remember(type) { mutableStateOf("") }
@@ -292,15 +343,21 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
                     Text(if (type == "movie") "${tiles.size} películas" else "${tiles.size} series", color = AstralColors.Muted, fontSize = 14.sp)
                 }
             }
-            if (tiles.isEmpty()) Message("Sin resultados")
-            else LazyVerticalGrid(
-                GridCells.Adaptive(140.dp), Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            PullToRefreshBox(
+                isRefreshing = Store.refreshing,
+                onRefresh = { scope.launch { runCatching { Store.refreshAll(type) } } },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
-                items(tiles, key = { (it.item?.id ?: "") + it.title }) { t ->
-                    PosterCard(t.title, t.logo, {
-                        if (t.series != null) openSeries(t.series) else t.item?.let { open(it, emptyList()) }
-                    }, progress = t.item?.let { progressOf(it.id) } ?: 0f)
+                if (tiles.isEmpty()) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Message("Sin resultados", modifier = Modifier.height(260.dp)) }
+                else LazyVerticalGrid(
+                    GridCells.Adaptive(140.dp), Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(tiles, key = { (it.item?.id ?: "") + it.title }) { t ->
+                        PosterCard(t.title, t.logo, {
+                            if (t.series != null) openSeries(t.series) else t.item?.let { open(it, emptyList()) }
+                        }, progress = t.item?.let { progressOf(it.id) } ?: 0f)
+                    }
                 }
             }
         }

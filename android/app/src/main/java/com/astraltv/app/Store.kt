@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 object Store {
     var brand by mutableStateOf("AstralTV")
     var darkMode by mutableStateOf(true)
+    var refreshing by mutableStateOf(false)
     var me by mutableStateOf<Me?>(null)
     var home by mutableStateOf<Home?>(null)
     val catalogs = mutableStateMapOf<String, List<Category>>()
@@ -36,8 +37,28 @@ object Store {
         h.continueWatching.forEach { progress[it.id] = it.positionS to it.durationS }
     }
 
-    suspend fun catalog(type: String): List<Category> =
-        catalogs[type] ?: Api.catalog(type).also { catalogs[type] = it }
+    suspend fun catalog(type: String, force: Boolean = false): List<Category> {
+        if (!force) catalogs[type]?.let { return it }
+        return Api.catalog(type).also { catalogs[type] = it }
+    }
+
+    /** Recarga cuenta, inicio y catálogo sin reiniciar la app (pull-to-refresh / botón Actualizar). */
+    suspend fun refreshAll(activeType: String? = null) {
+        if (refreshing) return
+        refreshing = true
+        try {
+            val freshMe = Api.me()
+            me = freshMe
+            if (freshMe.accessOk) {
+                loadHome()
+                val freshActive = activeType?.let { Api.catalog(it) }
+                catalogs.clear()
+                if (activeType != null && freshActive != null) catalogs[activeType] = freshActive
+            }
+        } finally {
+            refreshing = false
+        }
+    }
 
     /** Busca la serie de un episodio (para armar la cola y pasar al capítulo siguiente). */
     suspend fun seriesOf(episodeId: String): Series? =
