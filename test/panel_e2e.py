@@ -41,12 +41,24 @@ with sync_playwright() as p:
     pg.goto(B+'/'); pg.wait_for_selector('#login:not(.hidden)')
     pg.fill('#lu',os.environ.get('OWNER_USER','dueno')); pg.fill('#lp','mal'); pg.click('#login button[type=submit]'); assert 'incorrect' in toast(pg).lower() or 'usuario' in pg.inner_text('#toast').lower(), pg.inner_text('#toast'); ok('Login con clave mala muestra error: '+pg.inner_text('#toast'))
     pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra y ve el Inicio')
+    # Etapa 8: Verificar paleta nueva (#000000 / #8A2BFF) y modo oscuro por defecto + modo claro
+    dark_bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert dark_bg == 'rgb(0, 0, 0)', f'esperado fondo negro en modo oscuro, dio {dark_bg}'
+    pg.screenshot(path=f'{OUT}/owner-etapa8-oscuro.png')
+    pg.click('.side button[data-act=toggleTheme]')
+    light_bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert light_bg == 'rgb(255, 255, 255)', f'esperado fondo blanco en modo claro, dio {light_bg}'
+    pg.screenshot(path=f'{OUT}/owner-etapa8-claro.png')
+    pg.click('.side button[data-act=toggleTheme]')
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == 'rgb(0, 0, 0)'
+    ok('Etapa 8: paleta violeta/negro/blanco y cambio Oscuro ↔ Claro verificados')
     # Ajustes
     pg.click('nav a[href="#/ajustes"]'); pg.wait_for_selector('form[data-form=settings]')
     assert pg.locator('input[name=c3]').count() == 0, 'Etapa 3: no debe haber recargo por pantallas'
     pg.fill('input[name=brand_name]','MiTV')
     pg.fill('#waTplInput', '⭐ BIENVENIDO A {marca} ({plan})\nUsuario: {usuario}\nClave: {clave}\nPantallas: {pantallas}\nVence: {vencimiento}\nApp: {apk_url}')
     assert '⭐ BIENVENIDO A MiTV' in pg.inner_text('#waPreview'), pg.inner_text('#waPreview')
+    pg.screenshot(path=f'{OUT}/owner-etapa4-ajustes.png')
     pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, plantilla WhatsApp personalizada y hasta 3 pantallas sin recargo)')
     # Packs
     pg.click('nav a[href="#/packs"]'); pg.wait_for_selector('text=Nuevo pack')

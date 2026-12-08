@@ -144,6 +144,17 @@ document.addEventListener('change', (e) => {
   if (f && LIVE[f.dataset.live]) LIVE[f.dataset.live](f);
 });
 const LIVE = {};
+function applyTheme(next) {
+  const theme = next || localStorage.getItem('panel.theme') || 'dark';
+  if (theme === 'light') document.documentElement.dataset.theme = 'light';
+  else document.documentElement.removeAttribute('data-theme');
+  localStorage.setItem('panel.theme', theme);
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'light' ? '#ffffff' : '#000000');
+  $$('[data-act="toggleTheme"]').forEach((b) => { b.textContent = theme === 'light' ? '🌙 Oscuro' : '☀️ Claro'; });
+}
+applyTheme();
+ACT.toggleTheme = () => applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 ACT.closeModal = closeModal;
 ACT.copyFicha = () => copyText($('#fichaText').textContent);
 ACT.copy = (d) => copyText(d.text);

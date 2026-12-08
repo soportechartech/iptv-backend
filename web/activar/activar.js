@@ -2,6 +2,16 @@
 const f = document.getElementById('f');
 const msg = document.getElementById('msg');
 const btn = document.getElementById('btn');
+const themeBtn = document.getElementById('themeBtn');
+function applyTheme(next) {
+  const theme = next || localStorage.getItem('panel.theme') || 'dark';
+  if (theme === 'light') document.documentElement.dataset.theme = 'light';
+  else document.documentElement.removeAttribute('data-theme');
+  localStorage.setItem('panel.theme', theme);
+  if (themeBtn) themeBtn.textContent = theme === 'light' ? '🌙 Oscuro' : '☀️ Claro';
+}
+applyTheme();
+themeBtn?.addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
 const pre = new URLSearchParams(location.search).get('code');
 if (pre) f.code.value = pre.replace(/\D/g, '').slice(0, 6);
 

@@ -10,12 +10,18 @@ import androidx.compose.runtime.setValue
 /** Estado compartido de la app (cuenta, inicio, catálogos ya descargados, progreso, favoritos). */
 object Store {
     var brand by mutableStateOf("AstralTV")
+    var darkMode by mutableStateOf(true)
     var me by mutableStateOf<Me?>(null)
     var home by mutableStateOf<Home?>(null)
     val catalogs = mutableStateMapOf<String, List<Category>>()
     val favorites = mutableStateMapOf<String, Boolean>()
     /** segundos vistos / duración, para "Seguir viendo" y la barra de progreso */
     val progress = mutableStateMapOf<String, Pair<Int, Int>>()
+
+    fun toggleDarkMode() {
+        darkMode = !darkMode
+        Prefs.darkMode = darkMode
+    }
 
     fun clear() {
         me = null; home = null

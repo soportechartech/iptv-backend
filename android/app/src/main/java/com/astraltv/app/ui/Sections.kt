@@ -207,8 +207,8 @@ fun LiveSection(open: (Item, List<Item>) -> Unit) {
                     Box(Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)).background(AstralColors.Panel2)) {
                         Logo(it.logo, it.title, Modifier.fillMaxSize().padding(3.dp), ContentScale.Fit)
                     }
-                    Text(it.title, color = if (focused) Color.White else AstralColors.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (Store.favorites[it.id] == true) Text("♥", color = AstralColors.Accent2)
+                    Text(it.title, color = AstralColors.Text, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (Store.favorites[it.id] == true) Text("♥", color = AstralColors.Accent)
                 }
             }
         }
@@ -219,7 +219,7 @@ fun LiveSection(open: (Item, List<Item>) -> Unit) {
             LazyColumn(Modifier.width(230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
                 itemsIndexed(cats, key = { _, c -> c.id }) { i, c ->
                     ListRow({ sel = i }, selected = i == sel, onFocus = { sel = i }) { focused ->
-                        Text(c.name, color = if (focused) Color.White else AstralColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(c.name, color = AstralColors.Text, fontWeight = if (focused || i == sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text("${c.items.size}", color = AstralColors.Muted, fontSize = 13.sp)
                     }
                 }
@@ -239,7 +239,12 @@ private fun CategoryChips(names: List<String>, selected: Int, onSelect: (Int) ->
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp)) {
         itemsIndexed(names) { i, n ->
             Focusable({ onSelect(i) }, selected = i == selected, shape = RoundedCornerShape(20.dp), focusScale = 1.04f) {
-                Text(n, color = AstralColors.Text, fontSize = 14.sp, modifier = Modifier.background(AstralColors.Panel).padding(horizontal = 14.dp, vertical = 8.dp))
+                Text(
+                    n,
+                    color = if (i == selected) Color.White else AstralColors.Text,
+                    fontSize = 14.sp,
+                    modifier = Modifier.background(if (i == selected) AstralColors.Accent else AstralColors.Panel).padding(horizontal = 14.dp, vertical = 8.dp),
+                )
             }
         }
     }
@@ -306,7 +311,7 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
             LazyColumn(Modifier.width(220.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
                 itemsIndexed(cats, key = { _, c -> c.id }) { i, c ->
                     ListRow({ sel = i; query = "" }, selected = i == sel && query.isBlank(), onFocus = { if (query.isBlank()) sel = i }) { focused ->
-                        Text(c.name, color = if (focused) Color.White else AstralColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(c.name, color = AstralColors.Text, fontWeight = if (focused || (i == sel && query.isBlank())) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -375,8 +380,8 @@ fun SeriesDetail(series: Series, onBack: () -> Unit) {
             items(eps, key = { it.id }) { ep ->
                 val p = progressOf(ep.id)
                 ListRow({ play(ep) }) { focused ->
-                    Text(ep.episode?.let { "E$it" } ?: "•", color = AstralColors.Accent2, fontWeight = FontWeight.Bold, modifier = Modifier.width(44.dp))
-                    Text(ep.title, color = if (focused) Color.White else AstralColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(ep.episode?.let { "E$it" } ?: "•", color = AstralColors.Accent, fontWeight = FontWeight.Bold, modifier = Modifier.width(44.dp))
+                    Text(ep.title, color = AstralColors.Text, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (p > 0.9f) Text("✓ visto", color = AstralColors.Ok, fontSize = 13.sp)
                     else if (p > 0.01f) Text("${(p * 100).toInt()}%", color = AstralColors.Muted, fontSize = 13.sp)
                 }
@@ -393,7 +398,7 @@ private fun DetailLayout(title: String, logo: String?, scroll: Boolean = true, b
             if (scroll) m.verticalScroll(rememberScrollState()) else m,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AstralColors.Text)
             body()
         }
     }
@@ -430,7 +435,7 @@ fun AccountSection(onLogout: () -> Unit) {
     val daysLeft = exp?.let { ((it - System.currentTimeMillis()) / 86_400_000L).toInt() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Mi cuenta", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Mi cuenta", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = AstralColors.Text)
         InfoRow("Usuario", me.username)
         InfoRow("Plan", if (me.isDemo) "Prueba de ${me.demoHours} h" else "Suscripción")
         InfoRow("Pantallas a la vez", "${me.maxScreens}")
@@ -439,10 +444,17 @@ fun AccountSection(onLogout: () -> Unit) {
         InfoRow("Versión de la app", BuildConfig.VERSION_NAME)
         InfoRow("Servidor", Api.base.removePrefix("https://"))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+            AButton(
+                if (Store.darkMode) "☀️ Modo claro" else "🌙 Modo oscuro",
+                { Store.toggleDarkMode() },
+                primary = false,
+            )
             AButton("Buscar actualización", {
                 updateMsg = "Buscando…"
                 scope.launch { updateMsg = Updater.check(force = true) }
             }, primary = false)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AButton("Cerrar sesión", {
                 Prefs.token = null
                 onLogout()

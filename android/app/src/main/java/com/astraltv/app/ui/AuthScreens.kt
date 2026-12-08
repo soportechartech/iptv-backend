@@ -42,7 +42,8 @@ import com.astraltv.app.Store
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val bgBrush = Brush.verticalGradient(listOf(AstralColors.Panel2, AstralColors.Bg))
+@Composable
+private fun authBgBrush() = Brush.verticalGradient(listOf(AstralColors.Panel2, AstralColors.Bg))
 
 /** Pantalla de la TV: muestra un código de 6 dígitos y espera a que el cliente lo active desde el celular. */
 @Composable
@@ -75,7 +76,7 @@ fun PairScreen(onToken: (String) -> Unit, onUsePassword: () -> Unit) {
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    Box(Modifier.fillMaxSize().background(bgBrush).padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(authBgBrush()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
             BrandMark(Store.brand, 34)
             Text("Vinculá este equipo", fontSize = 22.sp, color = AstralColors.Text, fontWeight = FontWeight.SemiBold)
@@ -89,7 +90,7 @@ fun PairScreen(onToken: (String) -> Unit, onUsePassword: () -> Unit) {
             ) {
                 Text(
                     display ?: "··· ···", fontSize = 56.sp, fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold, color = AstralColors.Accent2, letterSpacing = 6.sp,
+                    fontWeight = FontWeight.Bold, color = AstralColors.Accent, letterSpacing = 6.sp,
                 )
             }
             when {
@@ -120,7 +121,7 @@ fun LoginScreen(onToken: (String) -> Unit, onUseCode: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(bgBrush).padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(authBgBrush()).padding(24.dp), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 420.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp),

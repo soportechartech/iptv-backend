@@ -24,4 +24,8 @@ object Prefs {
     var skippedVersion: Int
         get() = sp.getInt("skippedVersion", 0)
         set(v) { sp.edit().putInt("skippedVersion", v).apply() }
+
+    var darkMode: Boolean
+        get() = sp.getBoolean("darkMode", true)
+        set(v) { sp.edit().putBoolean("darkMode", v).apply() }
 }

@@ -167,7 +167,13 @@ fun MainScreen(onLogout: () -> Unit) {
                         selected = section == s, onClick = { section = s; detail = null },
                         icon = { Icon(s.icon, contentDescription = s.label) },
                         label = { Text(s.label, fontSize = 11.sp, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = AstralColors.Accent.copy(alpha = 0.35f)),
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = AstralColors.Accent,
+                            selectedTextColor = AstralColors.Accent,
+                            unselectedIconColor = AstralColors.Muted,
+                            unselectedTextColor = AstralColors.Muted,
+                            indicatorColor = AstralColors.Accent.copy(alpha = 0.22f),
+                        ),
                     )
                 }
             }
@@ -191,8 +197,8 @@ private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
                 selected = s == current,
                 modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
             ) { focused ->
-                Icon(s.icon, contentDescription = null, tint = if (focused || s == current) AstralColors.Accent2 else AstralColors.Muted, modifier = Modifier.size(22.dp))
-                Text(s.label, color = if (focused) Color.White else AstralColors.Text, fontWeight = if (s == current) FontWeight.Bold else FontWeight.Normal, fontSize = 16.sp)
+                Icon(s.icon, contentDescription = null, tint = if (focused || s == current) AstralColors.Accent else AstralColors.Muted, modifier = Modifier.size(22.dp))
+                Text(s.label, color = if (focused || s == current) AstralColors.Text else AstralColors.Muted, fontWeight = if (s == current || focused) FontWeight.Bold else FontWeight.Normal, fontSize = 16.sp)
             }
         }
         Box(Modifier.weight(1f))
