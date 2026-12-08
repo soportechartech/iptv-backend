@@ -14,20 +14,37 @@ export function apkUrl(settings) {
   return !v || /tumarca\.com/i.test(v) ? `${config.publicBaseUrl}/apk/AstralTV.apk` : v;
 }
 
+export const DEFAULT_WHATSAPP_TEMPLATE = [
+  '📺 *{marca}* — {plan}',
+  '',
+  '👤 Usuario: *{usuario}*',
+  '🔑 Clave: *{clave}*',
+  '🖥️ Pantallas simultáneas: {pantallas}',
+  '⏰ Vence: *{vencimiento}*',
+  '',
+  '📲 Descargá la app (Android / TV Box / Fire TV):',
+  '{apk_url}',
+  '🔢 Código Downloader: *{downloader_code}*',
+].join('\n');
+
 export function buildFicha(settings, { username, password, maxScreens, expiresAt, isDemo, demoHours }) {
-  const brand = settings.brand_name ?? 'AstralTV';
-  const plan = isDemo ? `Demo gratis de ${demoHours} hora${demoHours > 1 ? 's' : ''}` : 'Suscripción mensual';
-  const lines = [
-    `📺 *${brand}* — ${plan}`,
-    '',
-    `👤 Usuario: *${username}*`,
-    `🔑 Clave: *${password ?? '(la que te pasé)'}*`,
-    `🖥️ Pantallas simultáneas: ${maxScreens}`,
-    `⏰ Vence: *${formatAR(expiresAt)}*`,
-    '',
-    `📲 Android / TV Box / Fire TV: ${apkUrl(settings)}`,
-  ];
-  if (settings.downloader_code) lines.push(`   (en la app Downloader poné el código *${settings.downloader_code}*)`);
-  lines.push(`📺 Smart TV Samsung / LG: entrá a ${webTvUrl(settings)} y pasame los 6 números que aparecen en pantalla.`);
-  return lines.join('\n');
+  const vars = {
+    marca: settings.brand_name ?? 'AstralTV',
+    plan: isDemo ? `Demo gratis de ${demoHours} hora${demoHours > 1 ? 's' : ''}` : 'Suscripción mensual',
+    usuario: username ?? '',
+    clave: password ?? '(la que te pasé)',
+    pantallas: String(maxScreens ?? 1),
+    vencimiento: formatAR(expiresAt),
+    apk_url: apkUrl(settings),
+    downloader_code: String(settings.downloader_code ?? '').trim(),
+    activar_url: `${config.publicBaseUrl}/activar`,
+    web_tv_url: webTvUrl(settings),
+  };
+  const tpl = String(settings.whatsapp_template ?? '').trim() || DEFAULT_WHATSAPP_TEMPLATE;
+  const out = [];
+  for (const line of tpl.split(/\r?\n/)) {
+    if (line.includes('{downloader_code}') && !vars.downloader_code) continue;
+    out.push(line.replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m)));
+  }
+  return out.join('\n').trim();
 }

@@ -1215,19 +1215,66 @@ FORM.appVersion = async (d) => {
 };
 
 // ---------- Ajustes ----------
+const WA_VARS = ['{marca}', '{plan}', '{usuario}', '{clave}', '{pantallas}', '{vencimiento}', '{apk_url}', '{downloader_code}', '{activar_url}'];
 async function ownerSettings(el) {
   const s = S.settings = await GET('/api/owner/settings');
+  const defTpl = s.default_whatsapp_template || '';
+  const curTpl = (s.whatsapp_template || '').trim() || defTpl;
   el.innerHTML = `<div class="top"><h2>Ajustes del negocio</h2></div>
-    <form class="card" data-form="settings" style="max-width:640px">
+    <form class="card" data-form="settings" style="max-width:720px">
       <label>Nombre de la marca (aparece en la ficha y en las apps)</label><input name="brand_name" required maxlength="60" value="${esc(s.brand_name)}">
       <div class="row"><div><label>Días por crédito</label><input name="days_per_credit" type="number" min="1" max="366" value="${s.days_per_credit}"></div>
         <div><label>Demos por día por revendedor</label><input name="default_daily_demo_limit" type="number" min="0" value="${s.default_daily_demo_limit}"></div></div>
       <div class="hint">Pantallas simultáneas: hasta 3 pantallas por cliente incluidas sin recargo de créditos.</div>
       <div class="row"><div><label>Duraciones de demo (horas, separadas por coma)</label><input name="demo_hours_allowed" value="${esc((s.demo_hours_allowed || []).join(', '))}"></div>
         <div><label>Avisar saldo bajo desde (créditos)</label><input name="low_balance_threshold" type="number" min="0" value="${s.low_balance_threshold ?? 2}"></div></div>
-      <label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}">
-      <div class="row"><div><label>Código Downloader</label><input name="downloader_code" value="${esc(s.downloader_code || '')}"></div><div><label>Link de la Web App TV</label><input name="web_tv_url" value="${esc(s.web_tv_url || '')}"></div></div>
+      <div class="row"><div><label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}"></div>
+        <div><label>Código Downloader</label><input name="downloader_code" value="${esc(s.downloader_code || '')}"></div></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+      <div class="top" style="margin-bottom:6px">
+        <h3 style="margin:0;flex:1">💬 Plantilla de Ficha WhatsApp</h3>
+        <button class="btn sm shrink" type="button" id="resetWaTpl">↺ Restaurar por defecto</button>
+      </div>
+      <p class="small muted" style="margin:0 0 8px">Este texto lo reciben todos los revendedores al crear un cliente o abrir su ficha WhatsApp. Tocá una variable para insertarla:</p>
+      <div class="chips" style="margin-bottom:8px">${WA_VARS.map((v) => `<button type="button" class="btn sm" data-ins-var="${esc(v)}">${esc(v)}</button>`).join('')}</div>
+      <textarea name="whatsapp_template" id="waTplInput" rows="10" maxlength="2000">${esc(curTpl)}</textarea>
+      <label>Vista previa</label>
+      <div class="ficha" id="waPreview"></div>
       <button class="btn primary block" type="submit">Guardar ajustes</button></form>`;
+
+  const form = $('form[data-form=settings]', el);
+  const ta = $('#waTplInput', form);
+  const prev = $('#waPreview', form);
+  const renderPrev = () => {
+    const brand = form.elements.brand_name.value.trim() || 'AstralTV';
+    const rawApk = form.elements.apk_download_url.value.trim();
+    const apk = !rawApk || /tumarca\.com/i.test(rawApk) ? `${location.origin}/apk/AstralTV.apk` : rawApk;
+    const dl = form.elements.downloader_code.value.trim();
+    const vars = {
+      marca: brand, plan: 'Suscripción mensual', usuario: 'juanperez', clave: 'Ab12Cd34',
+      pantallas: '2', vencimiento: '15/01/2027 20:00', apk_url: apk, downloader_code: dl,
+      activar_url: `${location.origin}/activar`,
+    };
+    const tpl = ta.value.trim() || defTpl;
+    const lines = [];
+    for (const ln of tpl.split(/\r?\n/)) {
+      if (ln.includes('{downloader_code}') && !dl) continue;
+      lines.push(ln.replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m)));
+    }
+    prev.textContent = lines.join('\n').trim();
+  };
+  ['input', 'change'].forEach((ev) => form.addEventListener(ev, renderPrev));
+  $$('[data-ins-var]', form).forEach((btn) => btn.addEventListener('click', () => {
+    const v = btn.dataset.insVar;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    ta.value = ta.value.slice(0, start) + v + ta.value.slice(end);
+    ta.focus();
+    ta.setSelectionRange(start + v.length, start + v.length);
+    renderPrev();
+  }));
+  $('#resetWaTpl', form)?.addEventListener('click', () => { ta.value = defTpl; renderPrev(); });
+  renderPrev();
 }
 FORM.settings = async (d) => {
   const hours = d.demo_hours_allowed.split(/[ ,;]+/).filter(Boolean).map(Number);
@@ -1235,7 +1282,8 @@ FORM.settings = async (d) => {
   S.settings = await PUT('/api/owner/settings', {
     brand_name: d.brand_name, days_per_credit: Number(d.days_per_credit), default_daily_demo_limit: Number(d.default_daily_demo_limit),
     credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 }, demo_hours_allowed: hours, low_balance_threshold: Number(d.low_balance_threshold),
-    apk_download_url: d.apk_download_url, downloader_code: d.downloader_code, web_tv_url: d.web_tv_url,
+    apk_download_url: d.apk_download_url, downloader_code: d.downloader_code,
+    whatsapp_template: d.whatsapp_template || '',
   });
   $('#brandName').textContent = S.settings.brand_name;
   toast('Ajustes guardados ✔', 'ok');

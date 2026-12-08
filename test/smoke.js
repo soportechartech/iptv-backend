@@ -134,6 +134,18 @@ await step('Etapa 3: pantallas sin recargo de créditos (1-3 pantallas = 1 créd
   await call('PUT', '/api/owner/settings', { token: owner, body: { credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 } } });
 });
 
+await step('Etapa 4: Owner edita plantilla WhatsApp y aplica a todos los revendedores', async () => {
+  const customTpl = '✨ BIENVENIDO A {marca}\nUsuario: {usuario}\nClave: {clave}\nPantallas: {pantallas}\nVence: {vencimiento}\nApp: {apk_url}';
+  const saved = await call('PUT', '/api/owner/settings', { token: owner, body: { whatsapp_template: customTpl } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const f = await call('GET', `/api/reseller/customers/${monthly.id}/whatsapp`, { token: reseller });
+  assert.equal(f.status, 200);
+  assert.ok(f.body.whatsapp.includes('✨ BIENVENIDO A'), f.body.whatsapp);
+  assert.ok(f.body.whatsapp.includes(`Usuario: ${P}mes`), f.body.whatsapp);
+  // Restaurar plantilla por defecto para pruebas restantes
+  await call('PUT', '/api/owner/settings', { token: owner, body: { whatsapp_template: '' } });
+});
+
 await step('Sin saldo: no permite crear cuentas mensuales', async () => {
   await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: -7, source: 'manual_adjust', note: 'Test vaciado' } });
   const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}sinsaldo`, kind: 'monthly' } });

@@ -44,7 +44,10 @@ with sync_playwright() as p:
     # Ajustes
     pg.click('nav a[href="#/ajustes"]'); pg.wait_for_selector('form[data-form=settings]')
     assert pg.locator('input[name=c3]').count() == 0, 'Etapa 3: no debe haber recargo por pantallas'
-    pg.fill('input[name=brand_name]','MiTV'); pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, hasta 3 pantallas sin recargo)')
+    pg.fill('input[name=brand_name]','MiTV')
+    pg.fill('#waTplInput', '⭐ BIENVENIDO A {marca} ({plan})\nUsuario: {usuario}\nClave: {clave}\nPantallas: {pantallas}\nVence: {vencimiento}\nApp: {apk_url}')
+    assert '⭐ BIENVENIDO A MiTV' in pg.inner_text('#waPreview'), pg.inner_text('#waPreview')
+    pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, plantilla WhatsApp personalizada y hasta 3 pantallas sin recargo)')
     # Packs
     pg.click('nav a[href="#/packs"]'); pg.wait_for_selector('text=Nuevo pack')
     for name,tier,cr,price in [('Pack Inicial','Inicial',10,30000),('Pack Plata','Plata',30,75000),('Pack Oro','Oro',100,200000)]:
@@ -124,7 +127,7 @@ with sync_playwright() as p:
     r.click('nav a[href="#/nuevo"]'); r.wait_for_selector('form[data-form=newCustomer]')
     r.fill('form[data-form=newCustomer] input[name=username]','ana_demo'); r.fill('input[name=phone]','5493511234567'); r.click('form[data-form=newCustomer] button[type=submit]')
     r.wait_for_selector('text=Cliente creado'); fic=r.inner_text('#fichaText'); pw=re.search(r'clave <b>|clave ', r.inner_text('#modalBody')) and re.search(r'clave (\S+)', r.inner_text('#modalBody')).group(1)
-    assert 'ana_demo' in fic; ok(f'Demo creada (clave generada {pw}); ficha WhatsApp lista'); r.screenshot(path=f'{OUT}/rev-ficha-celular.png')
+    assert 'ana_demo' in fic and '⭐ BIENVENIDO A MiTV' in fic, fic; ok(f'Demo creada (clave generada {pw}); ficha WhatsApp personalizada por Owner aplicada al revendedor'); r.screenshot(path=f'{OUT}/rev-ficha-celular.png')
     href=r.get_attribute('#modalBody a.btn.ok','href'); assert href.startswith('https://wa.me/5493511234567?text='); ok('Botón WhatsApp apunta al número del cliente')
     r.click('button[data-act=closeModal]')
     # Pair from reseller
