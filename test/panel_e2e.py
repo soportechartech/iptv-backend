@@ -77,7 +77,7 @@ with sync_playwright() as p:
     pg.click('nav a[href="#/contenido"]'); pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     m3u='#EXTM3U\n#EXTINF:-1 tvg-logo="" group-title="Noticias",Canal Noticias FAST\nhttps://example.com/live/noticias.m3u8\n#EXTINF:-1 group-title="Deportes",Deportes FAST\nhttps://example.com/live/deportes.m3u8\n#EXTINF:-1 group-title="Cine",Película propia\nhttps://example.com/vod/peli.mp4\n'
     pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U: '+pg.inner_text('#toast'))
-    pg.wait_for_selector('td a:has-text("Noticias")'); pg.click('td a:has-text("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
+    pg.wait_for_selector('td a:text-is("Noticias")'); pg.click('td a:text-is("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
     pg.click('button[data-act=toggleItem][data-field=hidden]'); pg.wait_for_selector('text=En mantenimiento'); ok('Canal puesto en mantenimiento desde el panel')
     # Agregar, editar y eliminar canal individual
     pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
@@ -95,27 +95,28 @@ with sync_playwright() as p:
     pg.click('button[data-act=deleteItem][data-title="Canal Música 4K"]'); wait_text(pg, '#toast', 'Canal eliminado')
     pg.wait_for_selector('text=No hay canales para este filtro.'); ok('Canal individual eliminado desde el panel')
     # Ver canales de TV de una categoría con el botón "Ver" y eliminar categoría
-    pg.click('tr:has(a:has-text("Deportes")) button[data-act=openCategory]')
+    pg.click('tr:has(a:text-is("Deportes")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Deportes FAST")'); ok('Categoría de TV "Deportes" muestra sus canales en Contenido')
-    pg.click('tr:has(a:has-text("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
-    assert pg.locator('td a:has-text("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
+    pg.click('tr:has(a:text-is("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
+    assert pg.locator('td a:text-is("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
     # Etapa 2 y 6: crear categoría manual, importar M3U en categoría nueva sin mezclar TV/Películas y mover en lote
     pg.click('button[data-act=newCategoryForm]'); pg.wait_for_selector('form[data-form=newCategory]')
     pg.fill('form[data-form=newCategory] input[name=name]', 'TV Favoritos')
     pg.click('form[data-form=newCategory] button[type=submit]'); wait_text(pg, '#toast', 'creada')
-    pg.wait_for_selector('td a:has-text("TV Favoritos")'); ok('Etapa 2: categoría "TV Favoritos" creada manualmente')
+    pg.wait_for_selector('td a:text-is("TV Favoritos")'); ok('Etapa 2: categoría "TV Favoritos" creada manualmente')
     pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     pg.select_option('form[data-form=importM3U] select[name=importCat]', '__new__')
     pg.fill('form[data-form=importM3U] input[name=categoryName]', 'Cine 24hs TV')
     pg.fill('textarea[name=m3uText]', '#EXTM3U\n#EXTINF:-1,Cine Accion TV\nhttps://example.com/movie/accion24.mp4\n#EXTINF:-1,Cine Comedia TV\nhttps://example.com/movie/comedia24.mp4\n')
     pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', 'Importado')
-    pg.click('tr:has(a:has-text("Cine 24hs TV")) button[data-act=openCategory]')
+    pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Cine Accion TV")')
     # Verificar separación estricta: pestaña Películas NO debe mostrar canales de TV
     pg.click('button[data-act=contentType][data-val=movie]')
+    pg.wait_for_selector('button[data-act=contentType][data-val=movie].on')
     assert 'Cine Accion TV' not in pg.inner_text('#itemsCard'); ok('Etapa 6: canales TV con .mp4 no se mezclan en Películas')
     # Seleccionar 2 canales y moverlos en lote a "TV Favoritos"
-    pg.click('tr:has(a:has-text("Cine 24hs TV")) button[data-act=openCategory]')
+    pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
     pg.wait_for_selector('#selAllItems'); pg.check('#selAllItems')
     pg.wait_for_selector('#bulkBar:not(.hidden)')
     pg.screenshot(path=f'{OUT}/owner-etapa2-mover.png')
@@ -123,7 +124,7 @@ with sync_playwright() as p:
     target_val = pg.eval_on_selector('form[data-form=moveItems] select[name=target]', 's => [...s.options].find(o => o.text.includes("TV Favoritos")).value')
     pg.select_option('form[data-form=moveItems] select[name=target]', target_val)
     pg.click('form[data-form=moveItems] button[type=submit]'); wait_text(pg, '#toast', 'Se movieron 2 canales')
-    pg.click('tr:has(a:has-text("TV Favoritos")) button[data-act=openCategory]')
+    pg.click('tr:has(a:text-is("TV Favoritos")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Cine Accion TV")'); pg.wait_for_selector('td:has-text("Cine Comedia TV")'); ok('Etapa 2: 2 canales movidos en lote a "TV Favoritos"')
     # Eliminar todos los canales y categorías desde el modal y verificar
     pg.click('button[data-act=clearCatalogModal]'); pg.wait_for_selector('form[data-form=clearCatalog]')
