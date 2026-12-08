@@ -38,17 +38,17 @@ Para actualizar: copiá la carpeta nueva (o `git pull` en tu copia del repo) y v
 ## Panel web (Etapa 2)
 
 Lo sirve el mismo servidor, no hace falta instalar nada aparte:
-- **Panel Owner y Revendedor:** `https://chartech.jaglion-caiman.ts.net:8443/panel/`. Entran con el mismo login y cada uno ve lo suyo. Funciona en celular y se puede "Agregar a pantalla de inicio".
-- **Activar TV desde el celular:** `https://chartech.jaglion-caiman.ts.net:8443/activar` (acepta `?code=123456` para un QR).
+- **Panel Owner y Revendedor:** `https://astraltv.dpdns.org/panel/`. Entran con el mismo login y cada uno ve lo suyo. Funciona en celular y se puede "Agregar a pantalla de inicio".
+- **Activar TV desde el celular:** `https://astraltv.dpdns.org/activar` (acepta `?code=123456` para un QR).
 
 **Revendedor:** saldo y demos del día, alta de demo o cliente con costo en vivo, ficha lista para copiar o mandar por WhatsApp, "Activar mes completo", renovar, vincular TV con los 6 números, liberar pantallas, ver y desvincular equipos, nueva clave, comprar créditos con Mercado Pago, avisar transferencias y ver movimientos.
-**Owner:** inicio con métricas, transferencias para aprobar y vencimientos; revendedores (alta, carga o descuento de créditos con comprobante, pausar o bloquear, cupo de demos); todos los clientes; historial de créditos con filtros; packs de Mercado Pago; contenido (importar M3U, ocultar categorías, destacar, poner canales en mantenimiento); avisos en pantalla y versiones del APK; ajustes del negocio.
+**Owner:** inicio con métricas, transferencias para aprobar y vencimientos; revendedores (alta, carga o descuento de créditos con comprobante, pausar o bloquear, cupo de demos); todos los clientes; historial de créditos con filtros; packs de Mercado Pago; contenido (agregar, editar y eliminar canales individuales, importar M3U, ocultar categorías, destacar, poner canales en mantenimiento); avisos en pantalla y versiones del APK; ajustes del negocio.
 
 Primer paso después de instalar: **Ajustes**. Revisá la marca (AstralTV) y, si usás otro dominio, el link del APK y el de la Web App TV, porque van en la ficha de WhatsApp. Si los dejás vacíos se usan los de la netbook.
 
 ## Web App y modo Smart TV (Etapa 3)
 
-`https://chartech.jaglion-caiman.ts.net:8443/tv/`. Es una página web pensada para el control remoto (flechas + OK + Atrás) que anda en **Samsung (Tizen)**, **LG (webOS)**, navegadores de TV Box y también en la compu o el celular. Si un Smart TV entra a la raíz del dominio, lo manda solo a `/tv/`.
+`https://astraltv.dpdns.org/tv/`. Es una página web pensada para el control remoto (flechas + OK + Atrás) que anda en **Samsung (Tizen)**, **LG (webOS)**, navegadores de TV Box y también en la compu o el celular. Si un Smart TV entra a la raíz del dominio, lo manda solo a `/tv/`.
 
 - **Vinculación:** la tele muestra un código de 6 dígitos que se renueva solo. El cliente lo escribe en `/activar` desde el celular (o se lo pasa al revendedor, que lo carga en el panel) y la tele entra sola. También se puede ingresar con usuario y clave.
 - **Inicio:** avisos, seguir viendo, favoritos y destacados. **TV en vivo:** categorías y canales, zapping con ▲▼ / CH+ CH− / números. **Películas y Series:** grillas por categoría con búsqueda, ficha, temporadas y paso automático al capítulo siguiente. **Mi cuenta:** plan, pantallas y vencimiento.
@@ -85,7 +85,7 @@ Compilar a mano (Android Studio o consola, JDK 17+ y Android SDK 35): `cd androi
 
 ### Publicar una versión para los clientes
 
-El repo es privado, así que el APK se sirve desde la netbook: `https://chartech.jaglion-caiman.ts.net:8443/apk/AstralTV.apk` (va en la ficha de WhatsApp y sirve para la app **Downloader** de Fire TV).
+El repo es privado, así que el APK se sirve desde la netbook: `https://astraltv.dpdns.org/apk/AstralTV.apk` (va en la ficha de WhatsApp y sirve para la app **Downloader** de Fire TV).
 
 ```bash
 cd /opt/iptv-backend
@@ -133,7 +133,7 @@ Todas las respuestas de error tienen la forma `{ "error": "<codigo>", "message":
 `GET/POST /api/owner/packs` · `PATCH /api/owner/packs/:id` (packs de Mercado Pago)
 `POST/GET /api/owner/customers` · `GET/PATCH /api/owner/customers/:id` · `POST .../renew` · `.../reset-password` · `.../release-screens`
 `GET/PUT /api/owner/settings`
-`POST /api/owner/catalog/import` `{m3uText | m3uUrl, mode: merge|replace, defaultType: live|movie|series}` · `GET/PATCH /api/owner/catalog/categories[/:id]` · `GET/PATCH /api/owner/catalog/items[/:id]` (featured, hidden = mantenimiento, sortOrder)
+`POST /api/owner/catalog/import` `{m3uText | m3uUrl, mode: merge|replace, defaultType: live|movie|series}` · `GET/PATCH /api/owner/catalog/categories[/:id]` · `GET/POST/PATCH/DELETE /api/owner/catalog/items[/:id]` (alta/edición/baja individual, featured, hidden = mantenimiento, sortOrder)
 `GET /api/owner/dashboard` · `GET /api/owner/customers/:id/whatsapp` · `POST /api/owner/pair` · `POST /api/{owner|reseller}/customers/:id/devices/:deviceId/revoke` (desvincular equipo)
 `GET/POST /api/owner/app-versions` (actualización OTA del APK) · `GET/POST/PATCH /api/owner/announcements` (avisos en pantalla)
 

@@ -89,6 +89,184 @@ export async function importM3U({ m3uText, m3uUrl, mode = 'merge', defaultType =
   });
 }
 
+const VALID_TYPES = ['live', 'movie', 'series'];
+
+function validateHttpUrl(raw, code, msg) {
+  const u = String(raw ?? '').trim();
+  let parsed;
+  try { parsed = new URL(u); } catch { throw new HttpError(400, code, msg); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new HttpError(400, code, msg);
+  return u;
+}
+
+function cleanMetadata(type, title, rawMeta) {
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return type === 'series' ? (seriesInfo(title) ?? {}) : {};
+  }
+  const meta = { ...rawMeta };
+  if (type === 'series') {
+    const auto = seriesInfo(title) ?? {};
+    const series = String(meta.series ?? auto.series ?? '').trim();
+    if (series) meta.series = series.slice(0, 200); else delete meta.series;
+    if (meta.season !== undefined && meta.season !== null && meta.season !== '') {
+      const s = Number(meta.season);
+      if (!Number.isInteger(s) || s < 1 || s > 999) throw new HttpError(400, 'invalid_season', 'La temporada debe ser un número entero mayor a 0');
+      meta.season = s;
+    } else if (auto.season) meta.season = auto.season; else delete meta.season;
+    if (meta.episode !== undefined && meta.episode !== null && meta.episode !== '') {
+      const e = Number(meta.episode);
+      if (!Number.isInteger(e) || e < 1 || e > 9999) throw new HttpError(400, 'invalid_episode', 'El episodio debe ser un número entero mayor a 0');
+      meta.episode = e;
+    } else if (auto.episode) meta.episode = auto.episode; else delete meta.episode;
+  } else if (type === 'movie') {
+    const y = String(meta.year ?? '').trim();
+    if (y) meta.year = y.slice(0, 10); else delete meta.year;
+  }
+  return meta;
+}
+
+async function resolveCategory(c, { categoryId, categoryName, type }) {
+  if (categoryId) {
+    let r;
+    try { r = await c.query('select id, type from catalog_categories where id=$1', [categoryId]); }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría no encontrada'); throw err; }
+    if (!r.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
+    if (r.rows[0].type !== type) throw new HttpError(400, 'category_type_mismatch', 'La categoría elegida no corresponde al tipo seleccionado');
+    return r.rows[0].id;
+  }
+  const name = (String(categoryName ?? '').trim() || 'General').slice(0, 120);
+  const r = await c.query(
+    `insert into catalog_categories (name, type, sort_order)
+     values ($1,$2,(select coalesce(max(sort_order),0)+1 from catalog_categories))
+     on conflict (name, type) do update set name=excluded.name returning id`,
+    [name, type]);
+  return r.rows[0].id;
+}
+
+/** Agrega un canal, película o capítulo individual al catálogo central. */
+export async function createCatalogItem(body = {}) {
+  const type = body.type ?? 'live';
+  if (!VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+  const title = String(body.title ?? '').trim().slice(0, 300);
+  if (!title) throw new HttpError(400, 'title_required', 'Ingresá el nombre del canal o contenido');
+  const sourceUrl = validateHttpUrl(body.sourceUrl, 'invalid_source_url', 'La URL del stream debe empezar con http:// o https://');
+  const logoUrl = body.logoUrl && String(body.logoUrl).trim()
+    ? validateHttpUrl(body.logoUrl, 'invalid_logo_url', 'La URL del logo debe empezar con http:// o https://')
+    : null;
+  const tvgId = body.tvgId && String(body.tvgId).trim() ? String(body.tvgId).trim().slice(0, 120) : null;
+  const featured = Boolean(body.featured);
+  const hidden = Boolean(body.hidden);
+  const metadata = cleanMetadata(type, title, body.metadata);
+
+  let sortOrder = null;
+  if (body.sortOrder !== undefined && body.sortOrder !== null && body.sortOrder !== '') {
+    const n = Number(body.sortOrder);
+    if (!Number.isInteger(n)) throw new HttpError(400, 'invalid_sort_order', 'El orden debe ser un número entero');
+    sortOrder = n;
+  }
+
+  return tx(async (c) => {
+    const dup = await c.query('select id from catalog_items where source_url=$1', [sourceUrl]);
+    if (dup.rowCount) throw new HttpError(409, 'source_url_taken', 'Ya existe un contenido con esa URL de origen');
+    const categoryId = await resolveCategory(c, { categoryId: body.categoryId || null, categoryName: body.categoryName, type });
+    const order = sortOrder ?? (await c.query('select coalesce(max(sort_order),-1)+1 as next from catalog_items where category_id=$1', [categoryId])).rows[0].next;
+    try {
+      const r = await c.query(
+        `insert into catalog_items (category_id, type, title, logo_url, source_url, tvg_id, featured, hidden, sort_order, metadata)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
+        [categoryId, type, title, logoUrl, sourceUrl, tvgId, featured, hidden, order, JSON.stringify(metadata)]);
+      const cat = (await c.query('select name from catalog_categories where id=$1', [categoryId])).rows[0];
+      return { ...r.rows[0], category_name: cat?.name ?? null };
+    } catch (err) {
+      if (err.code === '23505') throw new HttpError(409, 'source_url_taken', 'Ya existe un contenido con esa URL de origen');
+      throw err;
+    }
+  });
+}
+
+/** Edita un canal o contenido individual (compatible con toggles parciales como { hidden: true }). */
+export async function updateCatalogItem(id, body = {}) {
+  return tx(async (c) => {
+    let cur;
+    try { cur = (await c.query('select * from catalog_items where id=$1 for update', [id])).rows[0]; }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'item_not_found', 'Contenido no encontrado'); throw err; }
+    if (!cur) throw new HttpError(404, 'item_not_found', 'Contenido no encontrado');
+
+    const type = body.type !== undefined ? body.type : cur.type;
+    if (!VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+
+    const sets = [];
+    const params = [];
+    const add = (col, val) => { params.push(val); sets.push(`${col}=$${params.length}`); };
+
+    let nextTitle = cur.title;
+    if (body.title !== undefined) {
+      const t = String(body.title ?? '').trim().slice(0, 300);
+      if (!t) throw new HttpError(400, 'title_required', 'El nombre no puede quedar vacío');
+      nextTitle = t;
+      add('title', t);
+    }
+    if (body.type !== undefined) add('type', type);
+    if (body.logoUrl !== undefined) {
+      const l = body.logoUrl && String(body.logoUrl).trim()
+        ? validateHttpUrl(body.logoUrl, 'invalid_logo_url', 'La URL del logo debe empezar con http:// o https://')
+        : null;
+      add('logo_url', l);
+    }
+    if (body.tvgId !== undefined) {
+      add('tvg_id', body.tvgId && String(body.tvgId).trim() ? String(body.tvgId).trim().slice(0, 120) : null);
+    }
+    if (body.sourceUrl !== undefined) {
+      const u = validateHttpUrl(body.sourceUrl, 'invalid_source_url', 'La URL del stream debe empezar con http:// o https://');
+      if (u !== cur.source_url) {
+        const dup = await c.query('select id from catalog_items where source_url=$1 and id<>$2', [u, id]);
+        if (dup.rowCount) throw new HttpError(409, 'source_url_taken', 'Ya existe otro contenido con esa URL de origen');
+      }
+      add('source_url', u);
+    }
+    if (body.categoryId !== undefined || body.categoryName !== undefined) {
+      const cid = await resolveCategory(c, { categoryId: body.categoryId || null, categoryName: body.categoryName, type });
+      add('category_id', cid);
+    } else if (body.type !== undefined && body.type !== cur.type) {
+      const prevCat = cur.category_id ? (await c.query('select name from catalog_categories where id=$1', [cur.category_id])).rows[0] : null;
+      const cid = await resolveCategory(c, { categoryId: null, categoryName: prevCat?.name ?? 'General', type });
+      add('category_id', cid);
+    }
+    if (body.featured !== undefined) add('featured', Boolean(body.featured));
+    if (body.hidden !== undefined) add('hidden', Boolean(body.hidden));
+    if (body.sortOrder !== undefined) {
+      const n = Number(body.sortOrder);
+      if (!Number.isInteger(n)) throw new HttpError(400, 'invalid_sort_order', 'El orden debe ser un número entero');
+      add('sort_order', n);
+    }
+    if (body.metadata !== undefined) {
+      const merged = cleanMetadata(type, nextTitle, { ...(cur.metadata ?? {}), ...(body.metadata ?? {}) });
+      add('metadata', JSON.stringify(merged));
+    }
+
+    if (!sets.length) return cur;
+    params.push(id);
+    try {
+      const r = await c.query(`update catalog_items set ${sets.join(', ')}, updated_at=now() where id=$${params.length} returning *`, params);
+      const item = r.rows[0];
+      const cat = item.category_id ? (await c.query('select name from catalog_categories where id=$1', [item.category_id])).rows[0] : null;
+      return { ...item, category_name: cat?.name ?? null };
+    } catch (err) {
+      if (err.code === '23505') throw new HttpError(409, 'source_url_taken', 'Ya existe otro contenido con esa URL de origen');
+      throw err;
+    }
+  });
+}
+
+/** Elimina definitivamente un canal o contenido individual (también limpia favoritos y progreso por cascada). */
+export async function deleteCatalogItem(id) {
+  let r;
+  try { r = await q('delete from catalog_items where id=$1 returning id, title, category_id', [id]); }
+  catch (err) { if (err.code === '22P02') throw new HttpError(404, 'item_not_found', 'Contenido no encontrado'); throw err; }
+  if (!r.rowCount) throw new HttpError(404, 'item_not_found', 'Contenido no encontrado');
+  return { deleted: true, id: r.rows[0].id, title: r.rows[0].title, categoryId: r.rows[0].category_id };
+}
+
 // Catálogo para la app: SOLO nombres, logos y categorías. Nunca source_url.
 export async function clientCatalog(type) {
   if (type && !['live', 'movie', 'series'].includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');

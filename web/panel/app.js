@@ -41,6 +41,7 @@ const GET = (p) => api('GET', p);
 const POST = (p, b = {}) => api('POST', p, b);
 const PATCH = (p, b) => api('PATCH', p, b);
 const PUT = (p, b) => api('PUT', p, b);
+const DEL = (p) => api('DELETE', p);
 const isOwner = () => S.role === 'owner';
 const custBase = () => (isOwner() ? '/api/owner/customers' : '/api/reseller/customers');
 
@@ -677,9 +678,62 @@ FORM.pack = async (d) => {
 
 // ---------- Contenido ----------
 async function ownerContent(el, q) {
-  const cats = await GET('/api/owner/catalog/categories');
-  const items = q.s || q.c ? await GET(`/api/owner/catalog/items?${new URLSearchParams({ search: q.s || '', ...(q.c ? { categoryId: q.c } : {}) })}`) : [];
-  el.innerHTML = `<div class="top"><h2>Contenido</h2></div>
+  const itemParams = new URLSearchParams({
+    ...(q.s ? { search: q.s } : {}),
+    ...(q.c ? { categoryId: q.c } : {}),
+    ...(!q.c && q.t ? { type: q.t } : {}),
+  });
+  const [cats, items] = await Promise.all([
+    GET('/api/owner/catalog/categories'),
+    GET(`/api/owner/catalog/items?${itemParams}`),
+  ]);
+  window.__cats = cats;
+  window.__items = items;
+  const activeCat = q.c ? cats.find((c) => c.id === q.c) : null;
+  const activeType = activeCat ? '' : (q.t || '');
+  const defType = activeCat?.type || q.t || 'live';
+  const hasFilter = Boolean(q.c || q.s || q.t);
+
+  el.innerHTML = `<div class="top"><h2>Contenido</h2>
+      <button class="btn primary shrink" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button></div>
+
+    <div class="card">
+      <div class="top" style="margin-bottom:10px">
+        <h3 style="margin:0;flex:1">${activeCat ? `📺 ${esc(activeCat.name)}` : '📺 Canales y contenidos'} <span class="badge">${items.length}</span></h3>
+        ${hasFilter ? '<button class="btn sm shrink" data-act="go" data-href="#/contenido">Ver todos</button>' : ''}
+      </div>
+      <div class="tabs">
+        ${[['', 'Todos'], ['live', 'TV en vivo'], ['movie', 'Películas'], ['series', 'Series']].map(([k, l]) =>
+          `<button class="${!activeCat && activeType === k ? 'on' : ''}" data-act="contentType" data-val="${k}">${l}</button>`).join('')}
+      </div>
+      <form class="row" data-form="itemSearch" style="margin-bottom:12px">
+        <input name="s" placeholder="Buscar canal, película o serie" value="${esc(q.s || '')}">
+        <input type="hidden" name="c" value="${esc(q.c || '')}">
+        <input type="hidden" name="t" value="${esc(activeType)}">
+        <button class="btn shrink" type="submit">Buscar</button>
+      </form>
+      ${items.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
+        ${items.map((i) => `<tr>
+          <td class="main-cell">${i.logo_url ? `<img class="item-logo" src="${esc(i.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}${esc(i.title)}${!activeCat && i.category_name ? ` <span class="muted small">· ${esc(i.category_name)}</span>` : ''}</td>
+          <td data-l="Tipo">${TYPES[i.type]}</td>
+          <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
+          <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
+          <td data-l="Acciones"><span class="row-acts">
+            <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
+            <button class="btn sm danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
+          </span></td></tr>`).join('')}
+      </tbody></table></div>${items.length >= 500 ? '<p class="small muted" style="margin:10px 0 0">Mostrando los primeros 500 resultados. Usá el buscador o elegí una categoría.</p>' : ''}`
+      : `<div class="empty">${hasFilter ? 'No hay canales para este filtro.' : 'Todavía no hay canales cargados.'}<div class="actions" style="justify-content:center">
+          <button class="btn primary sm" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal${activeCat ? ' acá' : ''}</button>
+        </div></div>`}
+    </div>
+
+    <div class="card"><h3>Categorías</h3>${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th></tr></thead><tbody>
+      ${cats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
+        <td data-l="Orden"><input type="number" style="width:80px" value="${c.sort_order}" data-cat-order="${c.id}"></td>
+        <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td></tr>`).join('')}
+    </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Se crean solas al agregar un canal o importar una lista.</div>'}</div>
+
     <form class="card" data-form="importM3U" data-live="importSrc">
       <h3>📥 Importar lista M3U</h3>
       <p class="small muted">Solo contenido propio, licenciado, canales FAST o con autorización. Las direcciones de los canales nunca llegan a las apps.</p>
@@ -689,22 +743,151 @@ async function ownerContent(el, q) {
       <div data-src="text" class="hidden"><label>Contenido</label><textarea name="m3uText" placeholder="#EXTM3U ..."></textarea></div>
       <div class="row"><div><label>Si el canal no dice el tipo</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
         <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta lo que no venga)']], 'merge')}</div></div>
-      <button class="btn primary block" type="submit">Importar</button></form>
-    <div class="card"><h3>Categorías</h3>${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th></tr></thead><tbody>
-      ${cats.map((c) => `<tr><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
-        <td data-l="Orden"><input type="number" style="width:80px" value="${c.sort_order}" data-cat-order="${c.id}"></td>
-        <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td></tr>`).join('')}
-    </tbody></table></div>` : '<div class="empty">Todavía no hay contenido. Importá una lista.</div>'}</div>
-    <form class="row card" data-form="itemSearch"><input name="s" placeholder="Buscar canal, película o serie" value="${esc(q.s || '')}"><input type="hidden" name="c" value="${esc(q.c || '')}"><button class="btn shrink" type="submit">Buscar</button></form>
-    ${q.s || q.c ? `<div class="card"><h3>Resultados${q.c ? ' de la categoría' : ''} (${items.length})</h3>${items.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th></tr></thead><tbody>
-      ${items.map((i) => `<tr><td class="main-cell">${i.logo_url ? `<img src="${esc(i.logo_url)}" alt="" style="height:22px;vertical-align:middle;margin-right:6px" loading="lazy" referrerpolicy="no-referrer">` : ''}${esc(i.title)}</td><td data-l="Tipo">${TYPES[i.type]}</td>
-        <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
-        <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td></tr>`).join('')}
-    </tbody></table></div>` : '<div class="empty">Sin resultados.</div>'}</div>` : ''}`;
+      <button class="btn primary block" type="submit">Importar</button></form>`;
+
+  $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
   $$('[data-cat-order]').forEach((inp) => inp.addEventListener('change', async () => {
     try { await PATCH(`/api/owner/catalog/categories/${inp.dataset.catOrder}`, { sortOrder: Number(inp.value) || 0 }); toast('Orden guardado ✔', 'ok'); } catch (err) { toast(err.message, 'bad'); }
   }));
 }
+
+function catOptionsHtml(type, selectedId) {
+  const list = (window.__cats || []).filter((c) => c.type === type);
+  const hasSelected = selectedId && list.some((c) => c.id === selectedId);
+  const val = hasSelected ? selectedId : (list[0]?.id || '__new__');
+  return {
+    val,
+    html: [...list.map((c) => [c.id, c.name]), ['__new__', '➕ Crear categoría nueva…']]
+      .map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join(''),
+  };
+}
+
+function updateLogoPreview(f) {
+  const prev = $('#itemLogoPrev', f);
+  if (!prev) return;
+  const url = f.elements.logoUrl.value.trim();
+  const img = prev.querySelector('img');
+  if (!/^https?:\/\/.+/i.test(url)) { prev.classList.add('hidden'); img.removeAttribute('src'); return; }
+  img.src = url;
+  prev.classList.remove('hidden');
+}
+
+ACT.itemForm = (d) => {
+  const existing = d.id ? (window.__items || []).find((x) => x.id === d.id) : null;
+  const it = existing || {
+    id: '', type: d.type || 'live', title: '', source_url: '', category_id: d.cat || '',
+    logo_url: '', tvg_id: '', featured: false, hidden: false, sort_order: '', metadata: {},
+  };
+  const m = it.metadata || {};
+  const cats = catOptionsHtml(it.type, it.category_id);
+
+  openModal(it.id ? `Editar: ${it.title}` : 'Agregar canal o contenido', `
+    <form data-form="item" data-live="itemForm" data-cur-type="${esc(it.type)}">
+      <input type="hidden" name="id" value="${esc(it.id)}">
+      <label>Tipo</label>${seg('type', [['live', '📺 TV en vivo'], ['movie', '🎬 Película'], ['series', '🎞️ Serie']], it.type)}
+      <label>Nombre</label>
+      <input name="title" required maxlength="300" value="${esc(it.title)}" placeholder="Ej: ESPN HD">
+      <label>URL del stream</label>
+      <input name="sourceUrl" type="url" required value="${esc(it.source_url)}" placeholder="https://.../canal.m3u8">
+      <div class="hint">Enlace directo (.m3u8, .ts, .mp4). Nunca se muestra a los clientes.</div>
+      <label>Categoría</label>
+      <select name="categoryId" id="itemCatSel">${cats.html}</select>
+      <div id="itemNewCatWrap" class="${cats.val === '__new__' ? '' : 'hidden'}">
+        <label>Nombre de la nueva categoría</label>
+        <input name="categoryName" maxlength="120" placeholder="Ej: Deportes, Noticias, Cine…">
+      </div>
+      <label>Logo / póster (URL, opcional)</label>
+      <input name="logoUrl" type="url" value="${esc(it.logo_url || '')}" placeholder="https://.../logo.png">
+      <div id="itemLogoPrev" class="logo-prev hidden"><img alt="" referrerpolicy="no-referrer"><span class="small muted">Vista previa del logo</span></div>
+      <div data-itype="series" class="${it.type === 'series' ? '' : 'hidden'}">
+        <label>Nombre de la serie (opcional)</label><input name="series" value="${esc(m.series || '')}" placeholder="Ej: Mi Serie">
+        <div class="row">
+          <div><label>Temporada</label><input name="season" type="number" min="1" max="999" value="${esc(m.season ?? '')}" placeholder="1"></div>
+          <div><label>Episodio</label><input name="episode" type="number" min="1" max="9999" value="${esc(m.episode ?? '')}" placeholder="1"></div>
+        </div>
+        <div class="hint">Si el título ya trae S01E02 se completa solo.</div>
+      </div>
+      <div data-itype="movie" class="${it.type === 'movie' ? '' : 'hidden'}">
+        <label>Año (opcional)</label><input name="year" maxlength="10" value="${esc(m.year ?? '')}" placeholder="Ej: 2025">
+      </div>
+      <div class="row" style="margin-top:6px">
+        <label class="check"><input type="checkbox" name="featured" ${it.featured ? 'checked' : ''}> ★ Destacado en Inicio</label>
+        <label class="check"><input type="checkbox" name="hidden" ${it.hidden ? 'checked' : ''}> En mantenimiento (oculto)</label>
+      </div>
+      <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Opciones avanzadas (TVG ID, orden)</summary>
+        <div class="row">
+          <div><label>TVG ID (opcional)</label><input name="tvgId" maxlength="120" value="${esc(it.tvg_id || '')}"></div>
+          <div><label>Orden (opcional)</label><input name="sortOrder" type="number" value="${it.sort_order !== '' && it.sort_order != null ? it.sort_order : ''}" placeholder="Automático"></div>
+        </div>
+      </details>
+      <button class="btn primary block" type="submit">${it.id ? 'Guardar cambios' : 'Agregar canal'}</button>
+    </form>`);
+
+  const form = $('#modalBody form[data-form=item]');
+  const prevImg = $('#itemLogoPrev img', form);
+  prevImg.addEventListener('error', () => $('#itemLogoPrev', form).classList.add('hidden'));
+  form.elements.logoUrl.addEventListener('input', () => updateLogoPreview(form));
+  LIVE.itemForm(form);
+  updateLogoPreview(form);
+};
+
+LIVE.itemForm = (f) => {
+  const d = formData(f);
+  const placeholders = { live: 'Ej: ESPN HD', movie: 'Ej: Matrix', series: 'Ej: Mi Serie S01E01' };
+  f.elements.title.placeholder = placeholders[d.type] || 'Nombre';
+  $$('[data-itype]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.itype !== d.type));
+  const sel = $('#itemCatSel', f);
+  if (d.type !== f.dataset.curType) {
+    f.dataset.curType = d.type;
+    const cats = catOptionsHtml(d.type, '');
+    sel.innerHTML = cats.html;
+    sel.value = cats.val;
+  }
+  const isNew = sel.value === '__new__';
+  $('#itemNewCatWrap', f).classList.toggle('hidden', !isNew);
+  f.elements.categoryName.required = isNew;
+};
+
+FORM.item = async (d) => {
+  const body = {
+    type: d.type,
+    title: d.title,
+    sourceUrl: d.sourceUrl,
+    logoUrl: d.logoUrl || null,
+    tvgId: d.tvgId || null,
+    featured: d.featured,
+    hidden: d.hidden,
+  };
+  if (d.sortOrder !== '' && d.sortOrder !== undefined) body.sortOrder = Number(d.sortOrder);
+  if (d.categoryId && d.categoryId !== '__new__') body.categoryId = d.categoryId;
+  else {
+    if (!d.categoryName) throw new Error('Escribí un nombre para la categoría nueva');
+    body.categoryName = d.categoryName;
+  }
+  if (d.type === 'series') {
+    body.metadata = {};
+    if (d.series) body.metadata.series = d.series;
+    if (d.season) body.metadata.season = Number(d.season);
+    if (d.episode) body.metadata.episode = Number(d.episode);
+  } else if (d.type === 'movie') {
+    body.metadata = { year: d.year || null };
+  }
+  const saved = d.id
+    ? await PATCH(`/api/owner/catalog/items/${d.id}`, body)
+    : await POST('/api/owner/catalog/items', body);
+  closeModal();
+  toast(d.id ? 'Canal actualizado ✔' : 'Canal agregado ✔', 'ok');
+  const target = buildHash('contenido', { c: saved.category_id });
+  if (location.hash !== target) location.hash = target; else render();
+};
+
+ACT.deleteItem = async (d) => {
+  if (!confirm(`¿Eliminar "${d.title}" definitivamente? Se quita del catálogo, favoritos y progreso.`)) return;
+  await DEL(`/api/owner/catalog/items/${d.id}`);
+  toast('Canal eliminado ✔', 'ok');
+  render();
+};
+
 LIVE.importSrc = (f) => { const src = formData(f).src; $$('[data-src]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.src !== src)); };
 FORM.importM3U = async (d, f) => {
   const body = { mode: d.mode, defaultType: d.defaultType };
@@ -723,7 +906,8 @@ FORM.importM3U = async (d, f) => {
 };
 ACT.toggleCat = async (d) => { await PATCH(`/api/owner/catalog/categories/${d.id}`, { hidden: d.hidden !== 'true' }); render(); };
 ACT.toggleItem = async (d) => { await PATCH(`/api/owner/catalog/items/${d.id}`, { [d.field]: d.val === 'true' }); render(); };
-FORM.itemSearch = (d) => { location.hash = buildHash('contenido', { s: d.s, c: d.c }); };
+ACT.contentType = (d) => { const p = parseHash(); location.hash = buildHash('contenido', { t: d.val || '', s: p.q.s || '' }); };
+FORM.itemSearch = (d) => { location.hash = buildHash('contenido', { s: d.s, c: d.c, t: d.t }); };
 
 // ---------- App y avisos ----------
 async function ownerApp(el) {

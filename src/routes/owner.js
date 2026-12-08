@@ -7,7 +7,7 @@ import { activatePairing } from '../services/pairing.js';
 import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
-import { importM3U } from '../services/catalog.js';
+import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem } from '../services/catalog.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
 const MANUAL_SOURCES = ['manual_transfer', 'manual_cash', 'manual_usdt', 'manual_adjust', 'bonus'];
@@ -160,19 +160,20 @@ export default async function ownerRoutes(app) {
   });
   app.get('/api/owner/catalog/items', async (req) => {
     const params = [`%${(req.query.search ?? '').toLowerCase()}%`];
-    let where = 'lower(title) like $1';
-    if (req.query.categoryId) { params.push(req.query.categoryId); where += ` and category_id=$${params.length}`; }
-    return (await q(`select * from catalog_items where ${where} order by sort_order, title limit 500`, params)).rows;
+    let where = 'lower(i.title) like $1';
+    if (req.query.categoryId) { params.push(req.query.categoryId); where += ` and i.category_id=$${params.length}`; }
+    if (req.query.type) {
+      if (!['live', 'movie', 'series'].includes(req.query.type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+      params.push(req.query.type); where += ` and i.type=$${params.length}`;
+    }
+    return (await q(
+      `select i.*, c.name as category_name
+         from catalog_items i left join catalog_categories c on c.id=i.category_id
+        where ${where} order by i.sort_order, i.title limit 500`, params)).rows;
   });
-  app.patch('/api/owner/catalog/items/:id', async (req) => {
-    const b = req.body ?? {};
-    const r = await q(`update catalog_items set title=coalesce($1,title), logo_url=coalesce($2,logo_url), category_id=coalesce($3,category_id), source_url=coalesce($4,source_url),
-                         featured=coalesce($5,featured), hidden=coalesce($6,hidden), sort_order=coalesce($7,sort_order), metadata=metadata || coalesce($8::jsonb,'{}'), updated_at=now()
-                       where id=$9 returning *`,
-      [b.title, b.logoUrl, b.categoryId, b.sourceUrl, b.featured, b.hidden, b.sortOrder, b.metadata ? JSON.stringify(b.metadata) : null, req.params.id]);
-    if (!r.rowCount) throw new HttpError(404, 'item_not_found', 'Contenido no encontrado');
-    return r.rows[0];
-  });
+  app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
+  app.patch('/api/owner/catalog/items/:id', async (req) => updateCatalogItem(req.params.id, req.body ?? {}));
+  app.delete('/api/owner/catalog/items/:id', async (req) => deleteCatalogItem(req.params.id));
 
   // ---------- App y avisos ----------
   app.get('/api/owner/app-versions', async () => (await q('select * from app_versions order by version_code desc')).rows);

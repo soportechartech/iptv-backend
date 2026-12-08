@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      API_URL: ${{ vars.ASTRAL_API_URL || 'https://chartech.jaglion-caiman.ts.net:8443' }}
+      API_URL: ${{ vars.ASTRAL_API_URL || 'https://astraltv.dpdns.org' }}
       VERSION: 1.0.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4

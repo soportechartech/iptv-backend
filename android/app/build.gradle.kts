@@ -6,7 +6,7 @@ plugins {
 
 // Versión: en GitHub Actions usa el número de ejecución, así cada APK nuevo tiene versionCode mayor (OTA)
 val runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-val apiUrl = (project.findProperty("astralApiUrl") as String?)?.trimEnd('/') ?: "https://chartech.jaglion-caiman.ts.net:8443"
+val apiUrl = (project.findProperty("astralApiUrl") as String?)?.trimEnd('/') ?: "https://astraltv.dpdns.org"
 
 // Firma estable (necesaria para que las actualizaciones se instalen encima de la versión anterior)
 val ksFile = System.getenv("ASTRAL_KEYSTORE_FILE")

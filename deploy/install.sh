@@ -85,7 +85,7 @@ SQL
   sed -i "s#^DATABASE_URL=.*#DATABASE_URL=postgres://iptv:${DB_PASS}@127.0.0.1:5432/iptv#" .env
   sed -i "s#^JWT_SECRET=.*#JWT_SECRET=$(openssl rand -hex 32)#" .env
   sed -i "s#^INTERNAL_API_KEY=.*#INTERNAL_API_KEY=$(openssl rand -hex 24)#" .env
-  echo "   .env creado (puerto 8090, URL pública https://chartech.jaglion-caiman.ts.net:8443). Editá PUBLIC_BASE_URL, CORS_ORIGINS y Mercado Pago en $APP_DIR/.env"
+  echo "   .env creado (puerto 8090, URL pública https://astraltv.dpdns.org). Editá PUBLIC_BASE_URL, CORS_ORIGINS y Mercado Pago en $APP_DIR/.env"
 fi
 chown -R root:"$APP_USER" "$APP_DIR"
 chmod 640 "$APP_DIR/.env"

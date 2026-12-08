@@ -193,6 +193,38 @@ await step('Canal en mantenimiento (oculto) no se puede reproducir', async () =>
   assert.equal((await call('POST', '/api/play', { token: tv, body: { itemId: items[1].id } })).status, 404);
 });
 
+await step('Alta, edición y baja de canal individual (con validación de URL y duplicados)', async () => {
+  const badUrl = await call('POST', '/api/owner/catalog/items', { token: owner, body: { title: 'Malo', sourceUrl: 'ftp://invalido/x.m3u8', categoryName: `${P} Manual` } });
+  assert.equal(badUrl.status, 400);
+  const created = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'live', title: `${P} Canal Individual`, sourceUrl: `https://origen.example.com/live/${P}/manual.m3u8`, categoryName: `${P} Manual`, logoUrl: 'https://logo/m.png', featured: true },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.category_name, `${P} Manual`);
+  const dup = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'live', title: 'Duplicado', sourceUrl: `https://origen.example.com/live/${P}/manual.m3u8`, categoryName: `${P} Manual` },
+  });
+  assert.equal(dup.status, 409); assert.equal(dup.body.error, 'source_url_taken');
+  const edited = await call('PATCH', `/api/owner/catalog/items/${created.body.id}`, {
+    token: owner, body: { title: `${P} Canal Editado`, logoUrl: null },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.title, `${P} Canal Editado`);
+  assert.equal(edited.body.logo_url, null);
+  assert.equal((await call('PUT', `/api/favorites/${created.body.id}`, { token: tv })).status, 200);
+  const catBefore = await call('GET', '/api/catalog?type=live', { token: tv });
+  assert.ok(JSON.stringify(catBefore.body).includes(`${P} Canal Editado`));
+  assert.ok(!JSON.stringify(catBefore.body).includes('manual.m3u8'));
+  const del = await call('DELETE', `/api/owner/catalog/items/${created.body.id}`, { token: owner });
+  assert.equal(del.status, 200, JSON.stringify(del.body)); assert.equal(del.body.deleted, true);
+  assert.equal((await call('DELETE', `/api/owner/catalog/items/${created.body.id}`, { token: owner })).status, 404);
+  assert.equal((await call('POST', '/api/play', { token: tv, body: { itemId: created.body.id } })).status, 404);
+  const catAfter = await call('GET', '/api/catalog?type=live', { token: tv });
+  assert.ok(!JSON.stringify(catAfter.body).includes(`${P} Canal Editado`));
+});
+
 await step('Revendedor suspendido con política "pausar toda su red" corta el servicio; al reactivar vuelve', async () => {
   await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { status: 'paused', suspendPolicy: 'pause_network' } });
   const r = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
