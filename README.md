@@ -73,7 +73,7 @@ Carpeta `android/`: app nativa en **Kotlin + Jetpack Compose + ExoPlayer (Media3
 
 ### Cómo se compila (GitHub Actions)
 
-`android/ci/android-apk.yml` es el flujo de GitHub Actions. **Tiene que estar en `.github/workflows/android-apk.yml`** para funcionar (moverlo requiere un token con permiso `workflow` o hacerlo desde la web de GitHub). Una vez ahí:
+El flujo de GitHub Actions está en `.github/workflows/android-apk.yml`:
 
 - Cada cambio en `android/` compila el APK y lo deja en **Actions → la ejecución → Artifacts** (`AstralTV-1.0.N`).
 - En `main`, además crea una **Release `apk-v1.0.N`** con el APK adjunto.
