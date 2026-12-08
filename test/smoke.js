@@ -1,0 +1,258 @@
+// Prueba integral contra un servidor corriendo (BASE_URL). Uso: npm run test:smoke
+// Crea datos de prueba con prefijo "t<timestamp>"; usar en una base de pruebas.
+import assert from 'node:assert/strict';
+import { pool } from '../src/db.js';
+
+const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8090';
+const P = 't' + Date.now().toString(36);
+const OWNER_USER = process.env.OWNER_USER, OWNER_PASS = process.env.OWNER_PASS, INTERNAL = process.env.INTERNAL_API_KEY;
+let passed = 0;
+
+async function call(method, path, { token, body, headers = {}, redirect = 'follow' } = {}) {
+  const res = await fetch(BASE + path, {
+    method, redirect,
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json; try { json = JSON.parse(text); } catch { json = text; }
+  return { status: res.status, body: json, headers: res.headers };
+}
+async function step(name, fn) { await fn(); passed++; console.log('✔', name); }
+
+const owner = (await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS } })).body.token;
+assert.ok(owner, 'login owner');
+
+let reseller, resellerId, demo, monthly, pack;
+await step('Owner crea revendedor y le carga 10 créditos (transferencia con comprobante)', async () => {
+  const r = await call('POST', '/api/owner/resellers', { token: owner, body: { username: `${P}rev`, password: 'clave123', displayName: 'Rev Test' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); resellerId = r.body.id;
+  const noNote = await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: 10, source: 'manual_transfer' } });
+  assert.equal(noNote.status, 400);
+  const c = await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: 10, source: 'manual_transfer', note: 'Transferencia BBVA #123' } });
+  assert.equal(c.body.balance, 10);
+  reseller = (await call('POST', '/api/staff/login', { body: { username: `${P}rev`, password: 'clave123' } })).body.token;
+});
+
+await step('Revendedor crea demo de 1 h (no descuenta créditos) con ficha de WhatsApp', async () => {
+  const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}demo`, kind: 'demo', demoHours: 1, maxScreens: 1 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); demo = r.body;
+  assert.equal(r.body.customer.subscription.isDemo, true);
+  assert.ok(r.body.whatsapp.includes('Vence') && r.body.whatsapp.includes(r.body.password));
+  assert.ok(Math.abs(r.body.customer.subscription.remainingHours - 1) < 0.05);
+  const me = await call('GET', '/api/reseller/me', { token: reseller });
+  assert.equal(me.body.creditBalance, 10); assert.equal(me.body.demos.today, 1);
+});
+
+await step('Demo de 3 h rechazada (solo 1 h y 2 h)', async () => {
+  const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}demo3`, kind: 'demo', demoHours: 3 } });
+  assert.equal(r.status, 400);
+});
+
+await step('Cupo anti-abuso: con límite 2/día la 3ra demo se rechaza', async () => {
+  await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { dailyDemoLimit: 2 } });
+  assert.equal((await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}demo2`, kind: 'demo', demoHours: 2 } })).status, 200);
+  const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}demo4`, kind: 'demo', demoHours: 1 } });
+  assert.equal(r.status, 429); assert.equal(r.body.error, 'demo_limit_reached');
+});
+
+await step('Cuenta mensual 2 pantallas descuenta 1 crédito y queda en el ledger con el cliente', async () => {
+  const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}mes`, password: 'tele2024', kind: 'monthly', months: 1, maxScreens: 2 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); monthly = r.body.customer;
+  assert.equal(r.body.creditBalance, 9);
+  const days = (new Date(monthly.subscription.expiresAt) - Date.now()) / 86400000;
+  assert.ok(days > 29.9 && days <= 30);
+  const l = await call('GET', '/api/reseller/ledger', { token: reseller });
+  assert.equal(l.body[0].customer, `${P}mes`); assert.equal(l.body[0].amount, -1); assert.equal(l.body[0].source, 'spend_new');
+});
+
+await step('Usuario repetido rechazado sin cobrar', async () => {
+  const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}mes`, kind: 'monthly' } });
+  assert.equal(r.status, 409);
+  assert.equal((await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance, 9);
+});
+
+await step('Conversión en 1 clic: demo -> mes completo (1 crédito, mismo usuario)', async () => {
+  const r = await call('POST', `/api/reseller/customers/${demo.customer.id}/renew`, { token: reseller, body: {} });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.converted, true); assert.equal(r.body.creditBalance, 8);
+  assert.equal(r.body.customer.subscription.isDemo, false);
+  assert.ok(r.body.customer.subscription.remainingHours > 719);
+});
+
+await step('Renovación de cuenta vigente suma 30 días al vencimiento actual', async () => {
+  const r = await call('POST', `/api/reseller/customers/${monthly.id}/renew`, { token: reseller, body: { months: 1 } });
+  const days = (new Date(r.body.customer.subscription.expiresAt) - Date.now()) / 86400000;
+  assert.ok(days > 59.9 && days <= 60, String(days)); assert.equal(r.body.creditBalance, 7);
+});
+
+await step('Sin saldo: no permite crear cuentas mensuales', async () => {
+  await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: -7, source: 'manual_adjust', note: 'Test vaciado' } });
+  const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}sinsaldo`, kind: 'monthly' } });
+  assert.equal(r.status, 409); assert.equal(r.body.error, 'insufficient_credits');
+  const u = await pool.query('select 1 from users where username=$1', [`${P}sinsaldo`]);
+  assert.equal(u.rowCount, 0, 'no debe quedar el cliente creado');
+  await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: 7, source: 'manual_adjust', note: 'Test restauro' } });
+});
+
+await step('Ledger inalterable: UPDATE y DELETE fallan en la base', async () => {
+  await assert.rejects(pool.query('update credit_ledger set amount=999 where reseller_id=$1', [resellerId]), /inalterable/);
+  await assert.rejects(pool.query('delete from credit_ledger where reseller_id=$1', [resellerId]), /inalterable/);
+});
+
+let items;
+await step('Owner importa lista M3U central; la app recibe el catálogo SIN URLs de origen', async () => {
+  const m3u = `#EXTM3U
+#EXTINF:-1 tvg-id="tv1" tvg-logo="https://logo/1.png" group-title="${P} Noticias",Canal Uno
+https://origen.example.com/live/${P}/1.m3u8
+#EXTINF:-1 tvg-logo="https://logo/2.png" group-title="${P} Deportes",Canal Dos
+https://origen.example.com/live/${P}/2.m3u8
+#EXTINF:-1 group-title="${P} Series" type="series",Mi Serie S01E02
+https://origen.example.com/series/${P}/s1e2.mp4
+#EXTINF:-1 group-title="${P} Series" type="series",Mi Serie S01E01
+https://origen.example.com/series/${P}/s1e1.mp4`;
+  const r = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u } });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.inserted, 4);
+  const again = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u } });
+  assert.equal(again.body.updated, 4);
+  items = (await call('GET', `/api/owner/catalog/items?search=${encodeURIComponent('canal')}`, { token: owner })).body.filter((i) => i.source_url.includes(P));
+});
+
+let tv, tv2, tv3;
+await step('Vinculación TV con código de 6 dígitos ingresado por el revendedor', async () => {
+  const start = await call('POST', '/api/device/pair/start', { body: { fingerprint: `${P}-tv-1`, name: 'Samsung living', platform: 'tizen' } });
+  assert.match(start.body.display, /^\d{3}-\d{3}$/);
+  assert.equal((await call('GET', `/api/device/pair/poll?code=${start.body.code}&secret=${start.body.pollSecret}`)).body.status, 'pending');
+  const act = await call('POST', '/api/reseller/pair', { token: reseller, body: { code: start.body.display, customerId: monthly.id } });
+  assert.equal(act.status, 200, JSON.stringify(act.body));
+  const poll = await call('GET', `/api/device/pair/poll?code=${start.body.code}&secret=${start.body.pollSecret}`);
+  assert.equal(poll.body.status, 'activated'); tv = poll.body.token;
+  assert.equal((await call('GET', `/api/device/pair/poll?code=${start.body.code}&secret=${start.body.pollSecret}`)).body.status, 'expired', 'el código es de un solo uso');
+});
+
+await step('Vinculación desde el celular del cliente (/activar con usuario y clave)', async () => {
+  const start = await call('POST', '/api/device/pair/start', { body: { fingerprint: `${P}-tv-2`, name: 'LG cuarto', platform: 'webos' } });
+  const act = await call('POST', '/api/pair/activate', { body: { code: start.body.code, username: `${P}mes`, password: 'tele2024' } });
+  assert.equal(act.status, 200, JSON.stringify(act.body));
+  tv2 = (await call('GET', `/api/device/pair/poll?code=${start.body.code}&secret=${start.body.pollSecret}`)).body.token;
+  assert.ok(tv2);
+  tv3 = (await call('POST', '/api/device/login', { body: { username: `${P}mes`, password: 'tele2024', fingerprint: `${P}-cel-3`, name: 'Moto G', platform: 'android' } })).body.token;
+  assert.ok(tv3);
+});
+
+await step('Catálogo del cliente: sin source_url y series agrupadas por temporada', async () => {
+  const cat = await call('GET', '/api/catalog', { token: tv });
+  assert.equal(cat.status, 200);
+  assert.ok(!JSON.stringify(cat.body).includes('origen.example.com'), 'no debe filtrarse la URL de origen');
+  const series = await call('GET', '/api/catalog?type=series', { token: tv });
+  const mine = series.body.find((c) => c.name === `${P} Series`);
+  assert.deepEqual(mine.series[0].seasons[0].episodes.map((e) => e.episode), [1, 2]);
+});
+
+let ticketUrl;
+await step('Tope 2 pantallas: 2 equipos reproducen, el 3ro recibe "Límite alcanzado (2 de 2...)"', async () => {
+  const a = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
+  assert.equal(a.status, 200, JSON.stringify(a.body)); ticketUrl = a.body.streamUrl;
+  assert.equal((await call('POST', '/api/play', { token: tv2, body: { itemId: items[1].id } })).status, 200);
+  const c = await call('POST', '/api/play', { token: tv3, body: { itemId: items[0].id } });
+  assert.equal(c.status, 409); assert.match(c.body.message, /Límite alcanzado \(2 de 2 pantallas en uso\)/);
+  assert.equal((await call('POST', '/api/heartbeat', { token: tv, body: {} })).body.ok, true);
+});
+
+await step('Concurrencia: 5 equipos dan Play a la vez en cuenta de 2 pantallas -> entran exactamente 2', async () => {
+  await call('POST', `/api/reseller/customers/${monthly.id}/release-screens`, { token: reseller });
+  const extra = [];
+  for (const n of [4, 5]) extra.push((await call('POST', '/api/device/login', { body: { username: `${P}mes`, password: 'tele2024', fingerprint: `${P}-dev-${n}`, name: `Dev ${n}` } })).body.token);
+  const res = await Promise.all([tv, tv2, tv3, ...extra].map((t) => call('POST', '/api/play', { token: t, body: { itemId: items[0].id } })));
+  assert.equal(res.filter((r) => r.status === 200).length, 2, res.map((r) => r.status).join(','));
+  await call('POST', `/api/reseller/customers/${monthly.id}/release-screens`, { token: reseller });
+  const a = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
+  ticketUrl = a.body.streamUrl;
+  await call('POST', '/api/play', { token: tv2, body: { itemId: items[1].id } });
+});
+
+await step('Enlace temporal redirige al origen; ticket inventado da 410', async () => {
+  const r = await call('GET', new URL(ticketUrl).pathname, { redirect: 'manual' });
+  assert.equal(r.status, 302); assert.ok(r.headers.get('location').includes('origen.example.com'));
+  assert.equal((await call('GET', '/s/inventado', { redirect: 'manual' })).status, 410);
+});
+
+await step('"Liberar pantallas" del revendedor destraba al instante', async () => {
+  await call('POST', `/api/reseller/customers/${monthly.id}/release-screens`, { token: reseller });
+  assert.equal((await call('GET', new URL(ticketUrl).pathname, { redirect: 'manual' })).status, 409, 'el ticket viejo deja de servir');
+  assert.equal((await call('POST', '/api/play', { token: tv3, body: { itemId: items[0].id } })).status, 200);
+});
+
+await step('Stop libera el cupo de ese equipo', async () => {
+  await call('POST', '/api/stop', { token: tv3 });
+  assert.equal((await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } })).status, 200);
+});
+
+await step('Canal en mantenimiento (oculto) no se puede reproducir', async () => {
+  await call('PATCH', `/api/owner/catalog/items/${items[1].id}`, { token: owner, body: { hidden: true } });
+  assert.equal((await call('POST', '/api/play', { token: tv, body: { itemId: items[1].id } })).status, 404);
+});
+
+await step('Revendedor suspendido con política "pausar toda su red" corta el servicio; al reactivar vuelve', async () => {
+  await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { status: 'paused', suspendPolicy: 'pause_network' } });
+  const r = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
+  assert.equal(r.status, 403); assert.equal(r.body.error, 'reseller_suspended');
+  assert.equal((await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}x`, kind: 'demo' } })).status, 403, 'pausado no crea');
+  await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { suspendPolicy: 'keep_clients' } });
+  assert.equal((await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } })).status, 200, 'keep_clients mantiene activos a los clientes');
+  await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { status: 'active' } });
+});
+
+await step('Suscripción vencida: Play rechazado con mensaje claro', async () => {
+  await pool.query(`update subscriptions set expires_at = now() - interval '1 minute' where customer_id=$1`, [monthly.id]);
+  const r = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
+  assert.equal(r.status, 403); assert.equal(r.body.error, 'expired');
+  assert.equal((await call('POST', '/api/heartbeat', { token: tv, body: {} })).body.ok, false);
+  await pool.query(`update subscriptions set expires_at = now() + interval '50 hours' where customer_id=$1`, [monthly.id]);
+});
+
+await step('Pestaña "Por vencer en 72 hs"', async () => {
+  const r = await call('GET', '/api/reseller/customers?filter=expiring72h', { token: reseller });
+  assert.deepEqual(r.body.map((c) => c.username), [`${P}mes`]);
+});
+
+await step('Mercado Pago: pago aprobado acredita el pack una sola vez; contracargo descuenta', async () => {
+  pack = (await call('POST', '/api/owner/packs', { token: owner, body: { name: `${P} Pack Inicial`, tier: 'inicial', credits: 10, priceArs: 30000 } })).body;
+  const ext = `pack:${pack.id}:res:${resellerId}:abc123`;
+  const before = (await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance;
+  const noKey = await call('POST', '/api/internal/mp/payment', { body: { paymentId: 1 } });
+  assert.equal(noKey.status, 401);
+  const pay = { paymentId: `${P}999`, status: 'approved', externalReference: ext, transactionAmount: 30000, currencyId: 'ARS' };
+  const r1 = await call('POST', '/api/internal/mp/payment', { headers: { 'x-internal-key': INTERNAL }, body: pay });
+  assert.equal(r1.body.action, 'credited', JSON.stringify(r1.body)); assert.equal(r1.body.balance, before + 10);
+  const r2 = await call('POST', '/api/internal/mp/payment', { headers: { 'x-internal-key': INTERNAL }, body: pay });
+  assert.equal(r2.body.action, 'duplicate'); assert.equal(r2.body.balance, before + 10);
+  const cheap = await call('POST', '/api/internal/mp/payment', { headers: { 'x-internal-key': INTERNAL }, body: { ...pay, paymentId: `${P}1000`, transactionAmount: 100 } });
+  assert.equal(cheap.body.action, 'rejected');
+  const cb = await call('POST', '/api/internal/mp/payment', { headers: { 'x-internal-key': INTERNAL }, body: { ...pay, status: 'charged_back' } });
+  assert.equal(cb.body.action, 'debited'); assert.equal(cb.body.balance, before);
+});
+
+await step('Aviso de transferencia del revendedor -> Owner aprueba -> créditos', async () => {
+  const rep = await call('POST', '/api/reseller/transfer-reports', { token: reseller, body: { method: 'transfer', amountArs: 15000, reference: 'Op 555', creditsRequested: 5 } });
+  const before = (await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance;
+  const ok = await call('POST', `/api/owner/transfer-reports/${rep.body.id}/approve`, { token: owner, body: {} });
+  assert.equal(ok.body.balance, before + 5);
+  assert.equal((await call('POST', `/api/owner/transfer-reports/${rep.body.id}/approve`, { token: owner, body: {} })).status, 404, 'no se aprueba dos veces');
+});
+
+await step('Resumen interno y salud para Sim', async () => {
+  const s = await call('GET', '/api/internal/summary', { headers: { 'x-internal-key': INTERNAL } });
+  assert.equal(s.status, 200); assert.ok(s.body.expiring72h.some((c) => c.username === `${P}mes`));
+  const h = await call('GET', '/api/internal/health', { headers: { 'x-internal-key': INTERNAL } });
+  assert.equal(h.body.ok, true);
+});
+
+await step('Fuerza bruta de códigos: bloqueo tras 20 intentos fallidos', async () => {
+  let last;
+  for (let i = 0; i < 22; i++) last = await call('POST', '/api/pair/activate', { body: { code: '000000', username: `${P}mes`, password: 'tele2024' }, headers: { 'x-forwarded-for': '10.9.9.9' } });
+  assert.ok([429].includes(last.status), `status ${last.status}`);
+});
+
+console.log(`\n${passed} pruebas OK`);
+await pool.end();

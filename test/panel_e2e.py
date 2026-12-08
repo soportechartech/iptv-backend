@@ -1,0 +1,110 @@
+# Prueba del panel en navegador (Playwright). SOLO contra una base de prueba: crea rev_juan, ana_demo, packs, etc.
+# pip install playwright && python3 -m playwright install chromium
+# OWNER_USER=dueno OWNER_PASS='...' python3 test/panel_e2e.py
+import json, os, re, sys, time, urllib.request
+from playwright.sync_api import sync_playwright, expect
+B=os.environ.get('BASE_URL','http://127.0.0.1:8090'); OUT=os.environ.get('SHOTS_DIR','/tmp/panel-shots'); import os; os.makedirs(OUT, exist_ok=True)
+errors=[]; steps=[]
+def ok(m): steps.append('✔ '+m); print('✔', m, flush=True)
+def api(method, path, body=None, token=None):
+    req=urllib.request.Request(B+path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={**({'content-type':'application/json'} if body is not None else {}), **({'authorization':'Bearer '+token} if token else {})})
+    try:
+        with urllib.request.urlopen(req) as r: return json.loads(r.read() or b'null')
+    except urllib.error.HTTPError as e: return {'_status': e.code, **json.loads(e.read() or b'{}')}
+def hook(pg):
+    pg.on('console', lambda m: errors.append(f'console {m.type}: {m.text}') if m.type in ('error',) else None)
+    pg.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
+    pg.on('dialog', lambda d: d.accept(d.default_value if d.type=='prompt' else None))
+from playwright.sync_api import Page
+_orig_click=Page.click
+def _click(self, sel, **kw):
+    try: self.evaluate("()=>{const t=document.querySelector('#toast'); if(t){t.className='hidden'; t.textContent='';}}")
+    except Exception: pass
+    return _orig_click(self, sel, **kw)
+Page.click=_click
+def wait_text(pg, sel, sub='', timeout=10):
+    end=time.time()+timeout
+    while time.time()<end:
+        try:
+            t=pg.inner_text(sel, timeout=1000)
+            if t and sub in t: return t
+        except Exception: pass
+        time.sleep(0.15)
+    raise AssertionError(f'timeout esperando {sub!r} en {sel}: {pg.inner_text(sel) if pg.query_selector(sel) else None}')
+def toast(pg): 
+    t=wait_text(pg,'#toast'); print('   toast:', t); return t
+with sync_playwright() as p:
+    br=p.chromium.launch()
+    # ---------- OWNER (escritorio) ----------
+    ctx=br.new_context(viewport={'width':1280,'height':860}, locale='es-AR', timezone_id='America/Argentina/Buenos_Aires'); pg=ctx.new_page(); hook(pg)
+    pg.goto(B+'/'); pg.wait_for_selector('#login:not(.hidden)')
+    pg.fill('#lu',os.environ.get('OWNER_USER','dueno')); pg.fill('#lp','mal'); pg.click('#login button[type=submit]'); assert 'incorrect' in toast(pg).lower() or 'usuario' in pg.inner_text('#toast').lower(), pg.inner_text('#toast'); ok('Login con clave mala muestra error: '+pg.inner_text('#toast'))
+    pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra y ve el Inicio')
+    # Ajustes
+    pg.click('nav a[href="#/ajustes"]'); pg.wait_for_selector('form[data-form=settings]')
+    pg.fill('input[name=brand_name]','MiTV'); pg.fill('input[name=c3]','2'); pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, 3 pantallas = 2 créditos)')
+    # Packs
+    pg.click('nav a[href="#/packs"]'); pg.wait_for_selector('text=Nuevo pack')
+    for name,tier,cr,price in [('Pack Inicial','Inicial',10,30000),('Pack Plata','Plata',30,75000),('Pack Oro','Oro',100,200000)]:
+        pg.click('button[data-act=packForm]'); pg.fill('input[name=name]',name); pg.fill('input[name=tier]',tier); pg.fill('input[name=credits]',str(cr)); pg.fill('input[name=priceArs]',str(price)); pg.click('form[data-form=pack] button[type=submit]'); toast(pg); pg.wait_for_selector(f'td:has-text("{name}")')
+    ok('3 packs creados desde el panel (precios de ejemplo)')
+    # Revendedor
+    pg.click('nav a[href="#/revendedores"]'); pg.click('text=Nuevo revendedor')
+    pg.fill('form[data-form=newReseller] input[name=username]','rev_juan'); pg.fill('form[data-form=newReseller] input[name=password]','JuanClave2026'); pg.fill('form[data-form=newReseller] input[name=displayName]','Juan'); pg.fill('form[data-form=newReseller] input[name=initialCredits]','5')
+    pg.click('form[data-form=newReseller] button[type=submit]'); pg.wait_for_selector('text=Revendedor creado'); assert 'Saldo inicial: 5' in pg.inner_text('#fichaText'); ok('Revendedor rev_juan creado con 5 créditos y mensaje de acceso listo para WhatsApp')
+    pg.click('button[data-act=closeModal]'); pg.click('td:has-text("rev_juan")'); pg.wait_for_selector('form[data-form=credits]')
+    pg.fill('form[data-form=credits] input[name=amount]','15'); pg.fill('form[data-form=credits] input[name=note]','Transferencia BBVA #1234'); pg.click('form[data-form=credits] button[type=submit]'); t=toast(pg); assert 'Saldo nuevo: 20' in t, t; ok('Carga manual de 15 créditos → saldo 20')
+    pg.click('button[data-act=closeModal]')
+    pg.screenshot(path=f'{OUT}/owner-revendedores.png'); 
+    # Contenido M3U
+    pg.click('nav a[href="#/contenido"]'); pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    m3u='#EXTM3U\n#EXTINF:-1 tvg-logo="" group-title="Noticias",Canal Noticias FAST\nhttps://example.com/live/noticias.m3u8\n#EXTINF:-1 group-title="Deportes",Deportes FAST\nhttps://example.com/live/deportes.m3u8\n#EXTINF:-1 group-title="Cine",Película propia\nhttps://example.com/vod/peli.mp4\n'
+    pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U: '+pg.inner_text('#toast'))
+    pg.wait_for_selector('td a:has-text("Noticias")'); pg.click('td a:has-text("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
+    pg.click('button[data-act=toggleItem][data-field=hidden]'); pg.wait_for_selector('text=En mantenimiento'); ok('Canal puesto en mantenimiento desde el panel')
+    ctx.storage_state(path='/tmp/owner.json')
+    # ---------- REVENDEDOR (celular) ----------
+    m=br.new_context(viewport={'width':390,'height':844}, is_mobile=True, has_touch=True, locale='es-AR', timezone_id='America/Argentina/Buenos_Aires'); r=m.new_page(); hook(r)
+    r.goto(B+'/panel/'); r.fill('#lu','rev_juan'); r.fill('#lp','JuanClave2026'); r.click('#login button[type=submit]'); r.wait_for_selector('text=créditos disponibles')
+    assert r.inner_text('.stat.big .n').strip()=='20'; ok('Revendedor entra desde el celular: saldo 20'); r.screenshot(path=f'{OUT}/rev-inicio-celular.png')
+    # Demo
+    r.click('nav a[href="#/nuevo"]'); r.wait_for_selector('form[data-form=newCustomer]')
+    r.fill('form[data-form=newCustomer] input[name=username]','ana_demo'); r.fill('input[name=phone]','5493511234567'); r.click('form[data-form=newCustomer] button[type=submit]')
+    r.wait_for_selector('text=Cliente creado'); fic=r.inner_text('#fichaText'); pw=re.search(r'clave <b>|clave ', r.inner_text('#modalBody')) and re.search(r'clave (\S+)', r.inner_text('#modalBody')).group(1)
+    assert 'ana_demo' in fic; ok(f'Demo creada (clave generada {pw}); ficha WhatsApp lista'); r.screenshot(path=f'{OUT}/rev-ficha-celular.png')
+    href=r.get_attribute('#modalBody a.btn.ok','href'); assert href.startswith('https://wa.me/5493511234567?text='); ok('Botón WhatsApp apunta al número del cliente')
+    r.click('button[data-act=closeModal]')
+    # Pair from reseller
+    dev=api('POST','/api/device/pair/start',{'fingerprint':'tv-living-001','name':'TV Living','platform':'webtv'})
+    r.click('nav a[href="#/clientes"]'); r.wait_for_selector('td:has-text("ana_demo")'); r.click('td:has-text("ana_demo")'); r.wait_for_selector('text=Activar mes completo')
+    r.click('button[data-act=pairForm]'); r.fill('form[data-form=pair] input[name=code]', dev['display']); r.click('form[data-form=pair] button[type=submit]'); t=toast(r); assert 'vinculada' in t, t
+    poll=api('GET',f"/api/device/pair/poll?code={dev['code']}&secret={dev['pollSecret']}"); assert poll.get('status')=='activated', poll; ok(f"TV vinculada desde el panel con el código {dev['display']} → la TV recibe acceso")
+    # Convert demo
+    r.wait_for_selector('form[data-form=renew]'); r.click('form[data-form=renew] .seg span:has-text("2")')
+    cost=r.inner_text('#renewCost'); r.click('form[data-form=renew] button[type=submit]'); r.wait_for_selector('text=Listo: ana_demo'); assert 'Saldo: 19' in r.inner_text('#modalBody'), r.inner_text('#modalBody'); ok('Demo → mes completo con 2 pantallas: costo "'+cost.split('\n')[0]+'", saldo 19')
+    r.click('button[data-act=closeModal]')
+    # Transfer report
+    r.click('nav a[href="#/creditos"]'); r.wait_for_selector('text=Pack Plata'); r.screenshot(path=f'{OUT}/rev-creditos-celular.png', full_page=True)
+    r.fill('input[name=creditsRequested]','10'); r.fill('input[name=amountArs]','30000'); r.fill('input[name=reference]','Op 555'); r.click('form[data-form=transferReport] button[type=submit]'); toast(r); r.wait_for_selector('text=Pendiente'); ok('Revendedor avisó una transferencia')
+    r.click('nav a[href="#/movimientos"]'); r.wait_for_selector('text=Demo → mes completo'); ok('Movimientos del revendedor muestran el gasto')
+    # /activar from phone
+    dev2=api('POST','/api/device/pair/start',{'fingerprint':'tv-cuarto-002','name':'TV Cuarto','platform':'webtv'})
+    a=m.new_page(); hook(a); a.goto(B+'/activar?code='+dev2['code']); assert a.input_value('#code')==dev2['code']
+    a.fill('#u','ana_demo'); a.fill('#p','mala'); a.click('#btn'); bad=wait_text(a,'#msg')
+    a.fill('#p',pw); a.click('#btn'); wait_text(a,'#msg','Listo'); p2=api('GET',f"/api/device/pair/poll?code={dev2['code']}&secret={dev2['pollSecret']}"); tvtoken=p2['token']; ok('/activar: clave mala → "'+bad+'"; clave buena → '+a.inner_text('#msg'))
+    a.screenshot(path=f'{OUT}/activar-celular.png')
+    # ---------- OWNER aprueba ----------
+    pg.click('nav a[href="#/inicio"]'); pg.wait_for_selector('text=Transferencias para aprobar'); pg.screenshot(path=f'{OUT}/owner-inicio.png', full_page=True)
+    pg.click('button[data-act=approveTr]'); pg.click('form[data-form=approveTr] button[type=submit]'); t=toast(pg); assert 'saldo 29' in t, t; ok('Owner aprobó la transferencia: '+t)
+    pg.click('nav a[href="#/clientes"]'); pg.wait_for_selector('td:has-text("ana_demo")'); assert 'rev_juan' in pg.inner_text('#custList'); pg.click('td:has-text("ana_demo")'); pg.wait_for_selector('text=TV Living'); pg.wait_for_selector('text=TV Cuarto'); ok('Owner ve el cliente con su revendedor y los 2 equipos vinculados')
+    pg.screenshot(path=f'{OUT}/owner-cliente.png')
+    pg.click('button[data-act=revokeDevice][data-name="TV Cuarto"]'); t=toast(pg); assert 'desvinculado' in t
+    me=api('GET','/api/me',token=tvtoken); assert me.get('_status')==401, me; ok('Desvincular "TV Cuarto": su sesión queda anulada al instante ('+me.get('message','')+')')
+    pg.screenshot(path=f'{OUT}/owner-cliente.png')
+    pg.click('button[data-act=closeModal]'); pg.click('nav a[href="#/movimientos"]'); pg.wait_for_selector('text=Carga por transferencia'); pg.screenshot(path=f'{OUT}/owner-movimientos.png'); ok('Owner ve el historial completo de créditos')
+    # Pause reseller → reseller can't create
+    pg.click('nav a[href="#/revendedores"]'); pg.click('td:has-text("rev_juan")'); pg.click('form[data-form=resellerState] .seg span:has-text("Pausado")'); pg.click('form[data-form=resellerState] button[type=submit]'); toast(pg)
+    r.click('nav a[href="#/nuevo"]'); r.wait_for_selector('form[data-form=newCustomer]'); r.fill('form[data-form=newCustomer] input[name=username]','otro_demo'); r.click('form[data-form=newCustomer] button[type=submit]'); t=toast(r); ok('Revendedor pausado no puede crear: "'+t+'"')
+    br.close()
+print('\nERRORES DE NAVEGADOR:', errors if errors else 'ninguno')

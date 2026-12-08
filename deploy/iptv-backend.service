@@ -1,0 +1,26 @@
+[Unit]
+Description=IPTV SaaS - Backend central
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=iptv
+Group=iptv
+WorkingDirectory=/opt/iptv-backend
+ExecStart=/usr/bin/node --env-file=/opt/iptv-backend/.env src/server.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+# Límites pensados para una netbook
+MemoryMax=300M
+Nice=0
+# Endurecimiento
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target

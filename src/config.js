@@ -1,0 +1,28 @@
+function required(name) {
+  const v = process.env[name];
+  if (!v) throw new Error(`Falta la variable de entorno ${name} (revisá el archivo .env)`);
+  return v;
+}
+
+export const config = {
+  port: Number(process.env.PORT ?? 8090),
+  host: process.env.HOST ?? '127.0.0.1',
+  publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? 'http://127.0.0.1:8090').replace(/\/$/, ''),
+  trustProxy: process.env.TRUST_PROXY === 'true',
+  corsOrigins: (process.env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+  databaseUrl: required('DATABASE_URL'),
+  redisUrl: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
+  jwtSecret: required('JWT_SECRET'),
+  internalApiKey: required('INTERNAL_API_KEY'),
+  screenTtlSeconds: Number(process.env.SCREEN_TTL_SECONDS ?? 75),
+  heartbeatSeconds: 30,
+  pairCodeTtlSeconds: 600,
+  ticketMaxSeconds: Number(process.env.TICKET_MAX_SECONDS ?? 6 * 3600),
+  mpAccessToken: process.env.MP_ACCESS_TOKEN ?? '',
+  mpNotificationUrl: process.env.MP_NOTIFICATION_URL ?? '',
+  mpBackUrl: process.env.MP_BACK_URL ?? '',
+  timezone: 'America/Argentina/Buenos_Aires',
+};
+
+if (config.jwtSecret.length < 32) throw new Error('JWT_SECRET debe tener al menos 32 caracteres');
+if (config.internalApiKey.length < 24) throw new Error('INTERNAL_API_KEY debe tener al menos 24 caracteres');

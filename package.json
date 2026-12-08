@@ -1,0 +1,23 @@
+{
+  "name": "iptv-saas-backend",
+  "version": "1.0.0",
+  "description": "Backend central: roles Owner/Revendedor/Cliente, créditos con ledger inalterable, demos, vinculación por código y tope de pantallas.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=20.6" },
+  "scripts": {
+    "start": "node --env-file=.env src/server.js",
+    "migrate": "node --env-file=.env scripts/migrate.js",
+    "create-owner": "node --env-file=.env scripts/create-owner.js",
+    "test:smoke": "node --env-file=.env test/smoke.js"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/rate-limit": "^10.2.0",
+    "bcryptjs": "^3.0.2",
+    "fastify": "^5.2.0",
+    "ioredis": "^5.4.2",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1"
+  }
+}
