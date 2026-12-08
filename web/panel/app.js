@@ -3,10 +3,18 @@ const TZ = 'America/Argentina/Buenos_Aires';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const fmtDate = (d) => (d ? new Date(d).toLocaleString('es-AR', { timeZone: TZ, day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-');
+const fmtDate = (d) => (d ? new Date(d).toLocaleString('es-AR', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-');
 const fmtDay = (d) => (d ? new Date(d).toLocaleDateString('es-AR', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit' }) : '-');
 const money = (n) => (n == null || n === '' ? '-' : '$' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 }));
 const plural = (n, a, b) => `${n} ${Number(n) === 1 ? a : b}`;
+function toARInput(iso) {
+  if (!iso) return '';
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour === '24' ? '00' : p.hour}:${p.minute}`;
+}
+const fromARInput = (val) => (val ? new Date(`${val}:00-03:00`).toISOString() : null);
 
 const SOURCES = {
   mercadopago: 'Compra Mercado Pago', mp_refund: 'Devolución / contracargo MP', manual_transfer: 'Carga por transferencia',
@@ -271,14 +279,30 @@ async function openCustomer(id) {
         <button class="btn sm danger shrink" data-act="revokeDevice" data-cid="${c.id}" data-id="${d.id}" data-name="${esc(d.name || 'este equipo')}">Desvincular</button></div>`).join('') : '<div class="muted small">Ninguno todavía. Usá "Vincular TV" o que el cliente ingrese con usuario y clave.</div>'}
     </div>
 
-    <form class="card" style="margin-top:14px" data-form="renew" data-live="renewCost">
-      <h3>${renewLabel}</h3>
-      <input type="hidden" name="id" value="${c.id}"><input type="hidden" name="demo" value="${s.isDemo ? 1 : 0}">
-      <label>Duración</label>${seg('months', s.isDemo ? [[1, '1 mes']] : months, 1)}
-      <label>Pantallas</label>${seg('maxScreens', [[1, '1'], [2, '2'], [3, '3']], s.maxScreens)}
-      <div class="cost" id="renewCost"></div>
-      <button class="btn primary block" type="submit">${renewLabel}</button>
+    <form class="card" style="margin-top:14px" data-form="setScreens">
+      <h3>🖥️ Pantallas simultáneas</h3>
+      <input type="hidden" name="id" value="${c.id}">
+      ${seg('maxScreens', [[1, '1 pantalla'], [2, '2 pantallas'], [3, '3 pantallas']], s.maxScreens)}
+      <div class="hint">Cambiar pantallas no renueva ni descuenta créditos (máx. 3).</div>
+      <button class="btn block" type="submit" style="margin-top:10px">Guardar pantallas</button>
     </form>
+
+    <form class="card" style="margin-top:14px" data-form="renew" data-live="renewCost">
+      <h3>${s.isDemo ? '📅 Activar mes completo' : '📅 Sumar meses (renovar)'}</h3>
+      <input type="hidden" name="id" value="${c.id}"><input type="hidden" name="demo" value="${s.isDemo ? 1 : 0}">
+      <label>${s.isDemo ? 'Duración' : 'Meses a sumar'}</label>${seg('months', s.isDemo ? [[1, '1 mes']] : months, 1)}
+      <div class="cost" id="renewCost"></div>
+      <button class="btn primary block" type="submit" id="renewBtn">${renewLabel}</button>
+    </form>
+
+    ${isOwner() ? `<form class="card" style="margin-top:14px" data-form="setExpiry">
+      <h3>🗓️ Ajustar fecha de vencimiento</h3>
+      <input type="hidden" name="id" value="${c.id}">
+      <label>Vencimiento (hora de Argentina)</label>
+      <input type="datetime-local" name="expiresAt" value="${esc(toARInput(s.expiresAt))}" required>
+      <div class="hint">Solo administrador: te permite fijar manualmente cualquier fecha y hora exacta.</div>
+      <button class="btn block" type="submit" style="margin-top:10px">Guardar fecha</button>
+    </form>` : ''}
 
     <div class="actions">
       <button class="btn" data-act="ficha" data-id="${c.id}" data-phone="${esc(c.phone || '')}">📋 Ficha WhatsApp</button>
@@ -298,20 +322,44 @@ LIVE.renewCost = (f) => {
   const d = formData(f);
   const box = $('#renewCost');
   if (!box) return;
-  if (isOwner()) { box.innerHTML = 'Sin costo: lo hacés vos como administrador y no descuenta créditos a nadie.'; return; }
-  const cost = costOf(d.maxScreens, Number(d.months));
   const c = window.__cust;
-  const base = !c.subscription.isDemo && c.subscription.state === 'active' ? new Date(c.subscription.expiresAt) : new Date();
-  const days = Number(d.months) * (S.me.daysPerCredit || 30);
-  const newExp = new Date(base.getTime() + days * 86400e3);
+  const months = Number(d.months);
+  const daysPerCredit = S.me?.daysPerCredit || S.settings?.days_per_credit || 30;
+  const days = months * daysPerCredit;
+  const expMs = new Date(c.subscription.expiresAt).getTime();
+  const addsToCurrent = !c.subscription.isDemo && expMs > Date.now();
+  const base = addsToCurrent ? expMs : Date.now();
+  const newExp = new Date(base + days * 86400e3);
+  const btn = $('#renewBtn');
+  if (btn) btn.textContent = c.subscription.isDemo ? 'Activar mes completo' : `Sumar ${plural(months, 'mes', 'meses')}`;
+  const expLine = `<span class="muted">Nuevo vencimiento: <b>${fmtDate(newExp)}</b>${addsToCurrent ? ` (+${days} días sumados al vencimiento actual)` : ' (arranca desde hoy)'}</span>`;
+  if (isOwner()) {
+    box.innerHTML = `Sin costo: como administrador no descuenta créditos.<br>${expLine}`;
+    return;
+  }
+  const cost = costOf(c.subscription.maxScreens, months);
   const after = S.me.creditBalance - cost;
-  box.innerHTML = `Cuesta <b>${plural(cost, 'crédito', 'créditos')}</b> · te quedan <b class="${after < 0 ? 'neg' : ''}">${after}</b><br>
-    <span class="muted">Nuevo vencimiento: ${fmtDate(newExp)}${c.subscription.state === 'active' && !c.subscription.isDemo ? ' (se suman a los días que le quedan)' : ''}</span>`;
+  box.innerHTML = `Cuesta <b>${plural(cost, 'crédito', 'créditos')}</b> · te quedan <b class="${after < 0 ? 'neg' : ''}">${after}</b><br>${expLine}`;
+};
+FORM.setScreens = async (d) => {
+  const maxScreens = Number(d.maxScreens);
+  await PATCH(`${custBase()}/${d.id}`, { maxScreens });
+  toast(`Pantallas actualizadas a ${maxScreens} ✔`, 'ok');
+  openCustomer(d.id); render();
+};
+FORM.setExpiry = async (d) => {
+  const iso = fromARInput(d.expiresAt);
+  if (!iso) throw new Error('Elegí una fecha y hora válida');
+  await PATCH(`/api/owner/customers/${d.id}`, { expiresAt: iso });
+  toast('Fecha de vencimiento actualizada ✔', 'ok');
+  openCustomer(d.id); render();
 };
 FORM.renew = async (d) => {
-  const label = d.demo === '1' ? 'activar el mes completo' : 'renovar';
-  if (!isOwner() && !confirm(`¿Confirmás ${label}? Se descuentan ${plural(costOf(d.maxScreens, Number(d.months)), 'crédito', 'créditos')}.`)) return;
-  const r = await POST(`${custBase()}/${d.id}/renew`, { months: Number(d.months), maxScreens: Number(d.maxScreens) });
+  const c = window.__cust;
+  const months = Number(d.months);
+  const label = d.demo === '1' ? 'activar el mes completo' : `sumar ${plural(months, 'mes', 'meses')}`;
+  if (!isOwner() && !confirm(`¿Confirmás ${label}? Se descuentan ${plural(costOf(c.subscription.maxScreens, months), 'crédito', 'créditos')}.`)) return;
+  const r = await POST(`${custBase()}/${d.id}/renew`, { months });
   if (r.creditBalance != null && S.me) S.me.creditBalance = r.creditBalance;
   toast(r.converted ? 'Demo convertida a mes completo ✔' : 'Renovado ✔', 'ok');
   openModal('Listo: ' + r.customer.username, fichaHtml(r.whatsapp, window.__cust?.phone,

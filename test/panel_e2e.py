@@ -105,9 +105,12 @@ with sync_playwright() as p:
     r.click('nav a[href="#/clientes"]'); r.wait_for_selector('td:has-text("ana_demo")'); r.click('td:has-text("ana_demo")'); r.wait_for_selector('text=Activar mes completo')
     r.click('button[data-act=pairForm]'); r.fill('form[data-form=pair] input[name=code]', dev['display']); r.click('form[data-form=pair] button[type=submit]'); t=toast(r); assert 'vinculada' in t, t
     poll=api('GET',f"/api/device/pair/poll?code={dev['code']}&secret={dev['pollSecret']}"); assert poll.get('status')=='activated', poll; ok(f"TV vinculada desde el panel con el código {dev['display']} → la TV recibe acceso")
-    # Convert demo
-    r.wait_for_selector('form[data-form=renew]'); r.click('form[data-form=renew] .seg span:has-text("2")')
-    cost=r.inner_text('#renewCost'); r.click('form[data-form=renew] button[type=submit]'); r.wait_for_selector('text=Listo: ana_demo'); assert 'Saldo: 19' in r.inner_text('#modalBody'), r.inner_text('#modalBody'); ok('Demo → mes completo con 2 pantallas: costo "'+cost.split('\n')[0]+'", saldo 19')
+    # Cambiar pantallas sin renovar (revendedor, 0 créditos) y convertir demo
+    r.wait_for_selector('form[data-form=setScreens]')
+    r.click('form[data-form=setScreens] .seg span:has-text("2 pantallas")')
+    r.click('form[data-form=setScreens] button[type=submit]'); wait_text(r, '#toast', 'Pantallas actualizadas')
+    r.wait_for_selector('form[data-form=renew]')
+    cost=r.inner_text('#renewCost'); r.click('form[data-form=renew] button[type=submit]'); r.wait_for_selector('text=Listo: ana_demo'); assert 'Saldo: 19' in r.inner_text('#modalBody'), r.inner_text('#modalBody'); ok('Pantallas cambiadas sin renovar + Demo → mes completo: costo "'+cost.split('\n')[0]+'", saldo 19')
     r.click('button[data-act=closeModal]')
     # Transfer report
     r.click('nav a[href="#/creditos"]'); r.wait_for_selector('text=Pack Plata'); r.screenshot(path=f'{OUT}/rev-creditos-celular.png', full_page=True)
@@ -127,6 +130,26 @@ with sync_playwright() as p:
     pg.click('button[data-act=revokeDevice][data-name="TV Cuarto"]'); t=toast(pg); assert 'desvinculado' in t
     me=api('GET','/api/me',token=tvtoken); assert me.get('_status')==401, me; ok('Desvincular "TV Cuarto": su sesión queda anulada al instante ('+me.get('message','')+')')
     pg.screenshot(path=f'{OUT}/owner-cliente.png')
+    pg.click('button[data-act=closeModal]')
+    # Etapa 1 Owner: cliente 12 meses → cambiar pantallas sin renovar → sumar 1 mes (13m) → fecha manual
+    pg.click('button[data-act=go][data-href="#/nuevo"]'); pg.wait_for_selector('form[data-form=newCustomer]')
+    pg.click('form[data-form=newCustomer] .seg span:has-text("Mensual")')
+    pg.select_option('form[data-form=newCustomer] select[name=months]', '12')
+    pg.fill('form[data-form=newCustomer] input[name=username]', 'cli_anual')
+    pg.click('form[data-form=newCustomer] button[type=submit]'); pg.wait_for_selector('text=Cliente creado')
+    pg.click('button[data-act=closeModal]')
+    pg.click('nav a[href="#/clientes"]'); pg.wait_for_selector('td:has-text("cli_anual")'); pg.click('td:has-text("cli_anual")')
+    pg.wait_for_selector('form[data-form=setExpiry]')
+    assert '+30 días sumados al vencimiento actual' in pg.inner_text('#renewCost'), pg.inner_text('#renewCost')
+    pg.click('form[data-form=setScreens] .seg span:has-text("3 pantallas")')
+    pg.click('form[data-form=setScreens] button[type=submit]'); wait_text(pg, '#toast', 'Pantallas actualizadas')
+    pg.screenshot(path=f'{OUT}/owner-etapa1-cliente.png')
+    pg.click('form[data-form=renew] button[type=submit]'); pg.wait_for_selector('text=Listo: cli_anual')
+    pg.click('button[data-act=closeModal]')
+    pg.click('td:has-text("cli_anual")'); pg.wait_for_selector('form[data-form=setExpiry]')
+    pg.fill('form[data-form=setExpiry] input[name=expiresAt]', '2028-06-15T20:30')
+    pg.click('form[data-form=setExpiry] button[type=submit]'); wait_text(pg, '#toast', 'Fecha de vencimiento actualizada')
+    assert '15/06/2028' in pg.inner_text('.kv'), pg.inner_text('.kv'); ok('Etapa 1 Owner: pantallas independientes, 12m+1m suma y fecha manual OK')
     pg.click('button[data-act=closeModal]'); pg.click('nav a[href="#/movimientos"]'); pg.wait_for_selector('text=Carga por transferencia'); pg.screenshot(path=f'{OUT}/owner-movimientos.png'); ok('Owner ve el historial completo de créditos')
     # Pause reseller → reseller can't create
     pg.click('nav a[href="#/revendedores"]'); pg.click('td:has-text("rev_juan")'); pg.click('form[data-form=resellerState] .seg span:has-text("Pausado")'); pg.click('form[data-form=resellerState] button[type=submit]'); toast(pg)

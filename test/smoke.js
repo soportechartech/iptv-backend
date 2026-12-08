@@ -86,6 +86,40 @@ await step('Renovación de cuenta vigente suma 30 días al vencimiento actual', 
   assert.ok(days > 59.9 && days <= 60, String(days)); assert.equal(r.body.creditBalance, 7);
 });
 
+await step('Etapa 1: cambiar pantallas sin renovar, Owner 12m + 1m = 13m y fecha manual solo Owner', async () => {
+  const o12 = await call('POST', '/api/owner/customers', { token: owner, body: { username: `${P}anual`, kind: 'monthly', months: 12, maxScreens: 1 } });
+  assert.equal(o12.status, 200, JSON.stringify(o12.body));
+  const exp12 = o12.body.customer.subscription.expiresAt;
+  assert.ok((new Date(exp12) - Date.now()) / 86400000 > 359.9, '12 meses iniciales');
+
+  // Cambiar pantallas sin renovar (Owner) y comprobar que vencimiento no cambia
+  const sc = await call('PATCH', `/api/owner/customers/${o12.body.customer.id}`, { token: owner, body: { maxScreens: 3 } });
+  assert.equal(sc.status, 200); assert.equal(sc.body.subscription.maxScreens, 3);
+  assert.equal(sc.body.subscription.expiresAt, exp12);
+
+  // Sumar 1 mes a 12 meses -> debe quedar en ~390 días (13 meses), conservando 3 pantallas
+  const r13 = await call('POST', `/api/owner/customers/${o12.body.customer.id}/renew`, { token: owner, body: { months: 1 } });
+  assert.equal(r13.status, 200);
+  const days13 = (new Date(r13.body.customer.subscription.expiresAt) - Date.now()) / 86400000;
+  assert.ok(days13 > 389.9 && days13 <= 390.5, `esperado ~390 días, dio ${days13}`);
+  assert.equal(r13.body.customer.subscription.maxScreens, 3);
+
+  // Owner ajusta fecha manual
+  const customIso = new Date(Date.now() + 45 * 86400000).toISOString();
+  const man = await call('PATCH', `/api/owner/customers/${o12.body.customer.id}`, { token: owner, body: { expiresAt: customIso } });
+  assert.equal(man.status, 200);
+  assert.ok(Math.abs(new Date(man.body.subscription.expiresAt) - new Date(customIso)) < 2000);
+
+  // Revendedor cambia pantallas de su cliente sin gastar créditos, pero NO puede editar fecha manual
+  const balBefore = (await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance;
+  const rsc = await call('PATCH', `/api/reseller/customers/${monthly.id}`, { token: reseller, body: { maxScreens: 3 } });
+  assert.equal(rsc.status, 200); assert.equal(rsc.body.subscription.maxScreens, 3);
+  assert.equal((await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance, balBefore);
+  await call('PATCH', `/api/reseller/customers/${monthly.id}`, { token: reseller, body: { maxScreens: 2 } });
+  const rExpForbidden = await call('PATCH', `/api/reseller/customers/${monthly.id}`, { token: reseller, body: { expiresAt: customIso } });
+  assert.equal(rExpForbidden.status, 403);
+});
+
 await step('Sin saldo: no permite crear cuentas mensuales', async () => {
   await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: -7, source: 'manual_adjust', note: 'Test vaciado' } });
   const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}sinsaldo`, kind: 'monthly' } });

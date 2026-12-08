@@ -116,10 +116,11 @@ export async function createCustomer(actor, body) {
          values ($1,$2,'customer',$3,$4,$5,$6) returning id`,
         [username, passwordHash, actor.id, body.displayName ?? null, body.phone ?? null, body.notes ?? null]);
       const customerId = u.rows[0].id;
+      const expiresAt = new Date(Date.now() + durationMs);
       const s = await c.query(
         `insert into subscriptions (customer_id, created_by_id, is_demo, demo_hours, max_screens, expires_at)
-         values ($1,$2,$3,$4,$5, now() + ($6 || ' milliseconds')::interval) returning id`,
-        [customerId, actor.id, kind === 'demo', demoHours, maxScreens, String(durationMs)]);
+         values ($1,$2,$3,$4,$5,$6) returning id`,
+        [customerId, actor.id, kind === 'demo', demoHours, maxScreens, expiresAt]);
       let balance = actor.credit_balance;
       if (kind === 'monthly' && actor.role === 'reseller') {
         const cost = creditCost(settings, maxScreens, months);
@@ -145,7 +146,8 @@ export async function createCustomer(actor, body) {
 
 /**
  * Renovar o convertir demo -> mes completo (mismo usuario, la TV queda vinculada).
- * Regla: si la suscripción está vigente, los días se SUMAN al vencimiento actual; si venció o es demo, arrancan hoy.
+ * Regla: si la suscripción mensual tiene tiempo vigente (expires_at > now), los días se SUMAN al vencimiento actual;
+ * si venció o es demo, arrancan hoy.
  */
 export async function renewCustomer(actor, customerId, body = {}) {
   const settings = await getSettings();
@@ -155,7 +157,8 @@ export async function renewCustomer(actor, customerId, body = {}) {
     const sub = (await c.query('select * from subscriptions where id=$1 for update', [row.subscription_id])).rows[0];
     const maxScreens = intIn(body.maxScreens ?? sub.max_screens, 1, 3, 'maxScreens');
     const now = Date.now();
-    const base = !sub.is_demo && new Date(sub.expires_at).getTime() > now ? new Date(sub.expires_at).getTime() : now;
+    const currentExp = new Date(sub.expires_at).getTime();
+    const base = !sub.is_demo && Number.isFinite(currentExp) && currentExp > now ? currentExp : now;
     const newExpiry = new Date(base + months * settings.days_per_credit * DAY);
     const source = sub.is_demo ? 'spend_convert' : 'spend_renew';
     let balance;
@@ -179,16 +182,39 @@ export async function renewCustomer(actor, customerId, body = {}) {
 }
 
 export async function updateCustomer(actor, customerId, body = {}) {
-  await getCustomer(actor, customerId);
-  const sets = [], params = [];
+  const userSets = [], userParams = [];
   if (body.status !== undefined) {
     if (!['active', 'disabled'].includes(body.status)) throw new HttpError(400, 'invalid_status', "status: 'active' o 'disabled'");
-    params.push(body.status); sets.push(`status=$${params.length}`);
+    userParams.push(body.status); userSets.push(`status=$${userParams.length}`);
   }
   for (const [k, col] of [['displayName', 'display_name'], ['phone', 'phone'], ['notes', 'notes']]) {
-    if (body[k] !== undefined) { params.push(body[k]); sets.push(`${col}=$${params.length}`); }
+    if (body[k] !== undefined) { userParams.push(body[k]); userSets.push(`${col}=$${userParams.length}`); }
   }
-  if (sets.length) { params.push(customerId); await q(`update users set ${sets.join(', ')}, updated_at=now() where id=$${params.length}`, params); }
+
+  const subSets = [], subParams = [];
+  if (body.maxScreens !== undefined) {
+    const ms = intIn(body.maxScreens, 1, 3, 'maxScreens');
+    subParams.push(ms); subSets.push(`max_screens=$${subParams.length}`);
+  }
+  if (body.expiresAt !== undefined) {
+    if (actor.role !== 'owner') throw new HttpError(403, 'forbidden', 'Solo el administrador puede editar la fecha de vencimiento');
+    const exp = new Date(body.expiresAt);
+    if (Number.isNaN(exp.getTime())) throw new HttpError(400, 'invalid_expires_at', 'Fecha de vencimiento inválida');
+    subParams.push(exp); subSets.push(`expires_at=$${subParams.length}`);
+    if (exp.getTime() > Date.now()) { subSets.push('is_demo=false', 'demo_hours=null'); }
+  }
+
+  await tx(async (c) => {
+    const row = await getCustomer(actor, customerId, c);
+    if (userSets.length) {
+      userParams.push(customerId);
+      await c.query(`update users set ${userSets.join(', ')}, updated_at=now() where id=$${userParams.length}`, userParams);
+    }
+    if (subSets.length) {
+      subParams.push(row.subscription_id);
+      await c.query(`update subscriptions set ${subSets.join(', ')}, updated_at=now() where id=$${subParams.length}`, subParams);
+    }
+  });
   if (body.status === 'disabled') await redis.del(`screens:${customerId}`);
   return customerView(await getCustomer(actor, customerId));
 }
