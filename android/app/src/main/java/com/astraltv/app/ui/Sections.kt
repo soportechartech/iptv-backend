@@ -442,7 +442,6 @@ fun AccountSection(onLogout: () -> Unit) {
         InfoRow("Vence", expText + (daysLeft?.let { if (it >= 0) "  (faltan $it días)" else "  (vencido)" } ?: ""))
         InfoRow("Este equipo", (if (Device.isTv) "TV · " else "") + android.os.Build.MODEL)
         InfoRow("Versión de la app", BuildConfig.VERSION_NAME)
-        InfoRow("Servidor", Api.base.removePrefix("https://"))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
             AButton(
                 if (Store.darkMode) "☀️ Modo claro" else "🌙 Modo oscuro",
