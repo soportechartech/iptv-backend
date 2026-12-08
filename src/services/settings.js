@@ -1,4 +1,5 @@
 import { q } from '../db.js';
+import { DEFAULT_WHATSAPP_TEMPLATE } from './ficha.js';
 
 let cache = null;
 let cachedAt = 0;
@@ -6,7 +7,11 @@ let cachedAt = 0;
 export async function getSettings(force = false) {
   if (!force && cache && Date.now() - cachedAt < 15000) return cache;
   const r = await q('select key, value from settings');
-  cache = Object.fromEntries(r.rows.map((row) => [row.key, row.value]));
+  const map = Object.fromEntries(r.rows.map((row) => [row.key, row.value]));
+  if (typeof map.whatsapp_template !== 'string') map.whatsapp_template = '';
+  if (typeof map.tmdb_api_key !== 'string') map.tmdb_api_key = '';
+  map.default_whatsapp_template = DEFAULT_WHATSAPP_TEMPLATE;
+  cache = map;
   cachedAt = Date.now();
   return cache;
 }
@@ -20,6 +25,8 @@ const VALIDATORS = {
   apk_download_url: (v) => typeof v === 'string',
   downloader_code: (v) => typeof v === 'string',
   web_tv_url: (v) => typeof v === 'string',
+  whatsapp_template: (v) => typeof v === 'string' && v.length <= 2000,
+  tmdb_api_key: (v) => typeof v === 'string' && v.length <= 500,
   low_balance_threshold: (v) => Number.isInteger(v) && v >= 0,
 };
 

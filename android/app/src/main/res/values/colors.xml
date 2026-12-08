@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="astral_bg">#FF070816</color>
-    <color name="astral_accent">#FF6D5DFC</color>
-    <color name="astral_accent2">#FF2BB3FF</color>
+    <color name="astral_bg">#FF000000</color>
+    <color name="astral_accent">#FF8A2BFF</color>
+    <color name="astral_accent2">#FF5A00CC</color>
 </resources>

@@ -137,7 +137,12 @@ fun MainScreen(onLogout: () -> Unit) {
                 is Detail.Movie -> MovieDetail(d.item, onBack = { detail = null })
                 is Detail.Show -> SeriesDetail(d.series, onBack = { detail = null })
                 null -> when (section) {
-                    Section.Home -> HomeSection(open, onRetry = { reload++ })
+                    Section.Home -> HomeSection(
+                        open = open,
+                        openSeries = { detail = Detail.Show(it) },
+                        onGoSection = { section = it; detail = null },
+                        onRetry = { reload++ },
+                    )
                     Section.Live -> LiveSection(open)
                     Section.Movies -> VodSection("movie", open = open, openSeries = {})
                     Section.Series -> VodSection("series", open = open, openSeries = { detail = Detail.Show(it) })
@@ -147,9 +152,17 @@ fun MainScreen(onLogout: () -> Unit) {
         }
     }
 
+    val activeCatalogType = when (section) {
+        Section.Live -> "live"
+        Section.Movies -> "movie"
+        Section.Series -> "series"
+        else -> null
+    }
+    val doRefresh: () -> Unit = { scope.launch { runCatching { Store.refreshAll(activeCatalogType) } } }
+
     if (wide) {
         Row(Modifier.fillMaxSize().background(AstralColors.Bg)) {
-            NavRail(section) { section = it; detail = null }
+            NavRail(section, onSelect = { section = it; detail = null }, onRefresh = doRefresh)
             content(Modifier.fillMaxSize().padding(start = 8.dp, end = 16.dp, top = 12.dp))
         }
     } else {
@@ -162,7 +175,13 @@ fun MainScreen(onLogout: () -> Unit) {
                         selected = section == s, onClick = { section = s; detail = null },
                         icon = { Icon(s.icon, contentDescription = s.label) },
                         label = { Text(s.label, fontSize = 11.sp, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = AstralColors.Accent.copy(alpha = 0.35f)),
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = AstralColors.Accent,
+                            selectedTextColor = AstralColors.Accent,
+                            unselectedIconColor = AstralColors.Muted,
+                            unselectedTextColor = AstralColors.Muted,
+                            indicatorColor = AstralColors.Accent.copy(alpha = 0.22f),
+                        ),
                     )
                 }
             }
@@ -172,7 +191,7 @@ fun MainScreen(onLogout: () -> Unit) {
 
 /** Menú lateral para TV y pantallas anchas (se recorre con flechas arriba/abajo). */
 @Composable
-private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
+private fun NavRail(current: Section, onSelect: (Section) -> Unit, onRefresh: () -> Unit) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     Column(
@@ -186,13 +205,17 @@ private fun NavRail(current: Section, onSelect: (Section) -> Unit) {
                 selected = s == current,
                 modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
             ) { focused ->
-                Icon(s.icon, contentDescription = null, tint = if (focused || s == current) AstralColors.Accent2 else AstralColors.Muted, modifier = Modifier.size(22.dp))
-                Text(s.label, color = if (focused) Color.White else AstralColors.Text, fontWeight = if (s == current) FontWeight.Bold else FontWeight.Normal, fontSize = 16.sp)
+                Icon(s.icon, contentDescription = null, tint = if (focused || s == current) AstralColors.Accent else AstralColors.Muted, modifier = Modifier.size(22.dp))
+                Text(s.label, color = if (focused || s == current) AstralColors.Text else AstralColors.Muted, fontWeight = if (s == current || focused) FontWeight.Bold else FontWeight.Normal, fontSize = 16.sp)
             }
         }
         Box(Modifier.weight(1f))
+        ListRow(onClick = onRefresh) { focused ->
+            Text("↻", color = if (focused || Store.refreshing) AstralColors.Accent else AstralColors.Muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(if (Store.refreshing) "Actualizando…" else "Actualizar", color = if (focused) AstralColors.Text else AstralColors.Muted, fontSize = 14.sp)
+        }
         Store.me?.let { me ->
-            Text(me.username, color = AstralColors.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp))
+            Text(me.username, color = AstralColors.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp, top = 4.dp))
         }
     }
 }

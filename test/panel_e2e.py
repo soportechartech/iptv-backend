@@ -41,9 +41,25 @@ with sync_playwright() as p:
     pg.goto(B+'/'); pg.wait_for_selector('#login:not(.hidden)')
     pg.fill('#lu',os.environ.get('OWNER_USER','dueno')); pg.fill('#lp','mal'); pg.click('#login button[type=submit]'); assert 'incorrect' in toast(pg).lower() or 'usuario' in pg.inner_text('#toast').lower(), pg.inner_text('#toast'); ok('Login con clave mala muestra error: '+pg.inner_text('#toast'))
     pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra y ve el Inicio')
+    # Etapa 8: Verificar paleta nueva (#000000 / #8A2BFF) y modo oscuro por defecto + modo claro
+    dark_bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert dark_bg == 'rgb(0, 0, 0)', f'esperado fondo negro en modo oscuro, dio {dark_bg}'
+    pg.screenshot(path=f'{OUT}/owner-etapa8-oscuro.png')
+    pg.click('.side button[data-act=toggleTheme]')
+    light_bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert light_bg == 'rgb(255, 255, 255)', f'esperado fondo blanco en modo claro, dio {light_bg}'
+    pg.screenshot(path=f'{OUT}/owner-etapa8-claro.png')
+    pg.click('.side button[data-act=toggleTheme]')
+    assert pg.evaluate("getComputedStyle(document.body).backgroundColor") == 'rgb(0, 0, 0)'
+    ok('Etapa 8: paleta violeta/negro/blanco y cambio Oscuro ↔ Claro verificados')
     # Ajustes
     pg.click('nav a[href="#/ajustes"]'); pg.wait_for_selector('form[data-form=settings]')
-    pg.fill('input[name=brand_name]','MiTV'); pg.fill('input[name=c3]','2'); pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, 3 pantallas = 2 créditos)')
+    assert pg.locator('input[name=c3]').count() == 0, 'Etapa 3: no debe haber recargo por pantallas'
+    pg.fill('input[name=brand_name]','MiTV')
+    pg.fill('#waTplInput', '⭐ BIENVENIDO A {marca} ({plan})\nUsuario: {usuario}\nClave: {clave}\nPantallas: {pantallas}\nVence: {vencimiento}\nApp: {apk_url}')
+    assert '⭐ BIENVENIDO A MiTV' in pg.inner_text('#waPreview'), pg.inner_text('#waPreview')
+    pg.screenshot(path=f'{OUT}/owner-etapa4-ajustes.png')
+    pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, plantilla WhatsApp personalizada y hasta 3 pantallas sin recargo)')
     # Packs
     pg.click('nav a[href="#/packs"]'); pg.wait_for_selector('text=Nuevo pack')
     for name,tier,cr,price in [('Pack Inicial','Inicial',10,30000),('Pack Plata','Plata',30,75000),('Pack Oro','Oro',100,200000)]:
@@ -61,7 +77,7 @@ with sync_playwright() as p:
     pg.click('nav a[href="#/contenido"]'); pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     m3u='#EXTM3U\n#EXTINF:-1 tvg-logo="" group-title="Noticias",Canal Noticias FAST\nhttps://example.com/live/noticias.m3u8\n#EXTINF:-1 group-title="Deportes",Deportes FAST\nhttps://example.com/live/deportes.m3u8\n#EXTINF:-1 group-title="Cine",Película propia\nhttps://example.com/vod/peli.mp4\n'
     pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U: '+pg.inner_text('#toast'))
-    pg.wait_for_selector('td a:has-text("Noticias")'); pg.click('td a:has-text("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
+    pg.wait_for_selector('td a:text-is("Noticias")'); pg.click('td a:text-is("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
     pg.click('button[data-act=toggleItem][data-field=hidden]'); pg.wait_for_selector('text=En mantenimiento'); ok('Canal puesto en mantenimiento desde el panel')
     # Agregar, editar y eliminar canal individual
     pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
@@ -79,10 +95,37 @@ with sync_playwright() as p:
     pg.click('button[data-act=deleteItem][data-title="Canal Música 4K"]'); wait_text(pg, '#toast', 'Canal eliminado')
     pg.wait_for_selector('text=No hay canales para este filtro.'); ok('Canal individual eliminado desde el panel')
     # Ver canales de TV de una categoría con el botón "Ver" y eliminar categoría
-    pg.click('tr:has(a:has-text("Deportes")) button[data-act=openCategory]')
+    pg.click('tr:has(a:text-is("Deportes")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Deportes FAST")'); ok('Categoría de TV "Deportes" muestra sus canales en Contenido')
-    pg.click('tr:has(a:has-text("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
-    assert pg.locator('td a:has-text("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
+    pg.click('tr:has(a:text-is("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
+    assert pg.locator('td a:text-is("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
+    # Etapa 2 y 6: crear categoría manual, importar M3U en categoría nueva sin mezclar TV/Películas y mover en lote
+    pg.click('button[data-act=newCategoryForm]'); pg.wait_for_selector('form[data-form=newCategory]')
+    pg.fill('form[data-form=newCategory] input[name=name]', 'TV Favoritos')
+    pg.click('form[data-form=newCategory] button[type=submit]'); wait_text(pg, '#toast', 'creada')
+    pg.wait_for_selector('td a:text-is("TV Favoritos")'); ok('Etapa 2: categoría "TV Favoritos" creada manualmente')
+    pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    pg.select_option('form[data-form=importM3U] select[name=importCat]', '__new__')
+    pg.fill('form[data-form=importM3U] input[name=categoryName]', 'Cine 24hs TV')
+    pg.fill('textarea[name=m3uText]', '#EXTM3U\n#EXTINF:-1,Cine Accion TV\nhttps://example.com/movie/accion24.mp4\n#EXTINF:-1,Cine Comedia TV\nhttps://example.com/movie/comedia24.mp4\n')
+    pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', 'Importado')
+    pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
+    pg.wait_for_selector('td:has-text("Cine Accion TV")')
+    # Verificar separación estricta: pestaña Películas NO debe mostrar canales de TV
+    pg.click('button[data-act=contentType][data-val=movie]')
+    pg.wait_for_selector('button[data-act=contentType][data-val=movie].on')
+    assert 'Cine Accion TV' not in pg.inner_text('#itemsCard'); ok('Etapa 6: canales TV con .mp4 no se mezclan en Películas')
+    # Seleccionar 2 canales y moverlos en lote a "TV Favoritos"
+    pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
+    pg.wait_for_selector('#selAllItems'); pg.check('#selAllItems')
+    pg.wait_for_selector('#bulkBar:not(.hidden)')
+    pg.screenshot(path=f'{OUT}/owner-etapa2-mover.png')
+    pg.click('#bulkBar button[data-act=moveItemsModal]'); pg.wait_for_selector('form[data-form=moveItems]')
+    target_val = pg.eval_on_selector('form[data-form=moveItems] select[name=target]', 's => [...s.options].find(o => o.text.includes("TV Favoritos")).value')
+    pg.select_option('form[data-form=moveItems] select[name=target]', target_val)
+    pg.click('form[data-form=moveItems] button[type=submit]'); wait_text(pg, '#toast', 'Se movieron 2 canales')
+    pg.click('tr:has(a:text-is("TV Favoritos")) button[data-act=openCategory]')
+    pg.wait_for_selector('td:has-text("Cine Accion TV")'); pg.wait_for_selector('td:has-text("Cine Comedia TV")'); ok('Etapa 2: 2 canales movidos en lote a "TV Favoritos"')
     # Eliminar todos los canales y categorías desde el modal y verificar
     pg.click('button[data-act=clearCatalogModal]'); pg.wait_for_selector('form[data-form=clearCatalog]')
     pg.screenshot(path=f'{OUT}/owner-vaciar-catalogo.png')
@@ -97,7 +140,7 @@ with sync_playwright() as p:
     r.click('nav a[href="#/nuevo"]'); r.wait_for_selector('form[data-form=newCustomer]')
     r.fill('form[data-form=newCustomer] input[name=username]','ana_demo'); r.fill('input[name=phone]','5493511234567'); r.click('form[data-form=newCustomer] button[type=submit]')
     r.wait_for_selector('text=Cliente creado'); fic=r.inner_text('#fichaText'); pw=re.search(r'clave <b>|clave ', r.inner_text('#modalBody')) and re.search(r'clave (\S+)', r.inner_text('#modalBody')).group(1)
-    assert 'ana_demo' in fic; ok(f'Demo creada (clave generada {pw}); ficha WhatsApp lista'); r.screenshot(path=f'{OUT}/rev-ficha-celular.png')
+    assert 'ana_demo' in fic and '⭐ BIENVENIDO A MiTV' in fic, fic; ok(f'Demo creada (clave generada {pw}); ficha WhatsApp personalizada por Owner aplicada al revendedor'); r.screenshot(path=f'{OUT}/rev-ficha-celular.png')
     href=r.get_attribute('#modalBody a.btn.ok','href'); assert href.startswith('https://wa.me/5493511234567?text='); ok('Botón WhatsApp apunta al número del cliente')
     r.click('button[data-act=closeModal]')
     # Pair from reseller
@@ -105,9 +148,12 @@ with sync_playwright() as p:
     r.click('nav a[href="#/clientes"]'); r.wait_for_selector('td:has-text("ana_demo")'); r.click('td:has-text("ana_demo")'); r.wait_for_selector('text=Activar mes completo')
     r.click('button[data-act=pairForm]'); r.fill('form[data-form=pair] input[name=code]', dev['display']); r.click('form[data-form=pair] button[type=submit]'); t=toast(r); assert 'vinculada' in t, t
     poll=api('GET',f"/api/device/pair/poll?code={dev['code']}&secret={dev['pollSecret']}"); assert poll.get('status')=='activated', poll; ok(f"TV vinculada desde el panel con el código {dev['display']} → la TV recibe acceso")
-    # Convert demo
-    r.wait_for_selector('form[data-form=renew]'); r.click('form[data-form=renew] .seg span:has-text("2")')
-    cost=r.inner_text('#renewCost'); r.click('form[data-form=renew] button[type=submit]'); r.wait_for_selector('text=Listo: ana_demo'); assert 'Saldo: 19' in r.inner_text('#modalBody'), r.inner_text('#modalBody'); ok('Demo → mes completo con 2 pantallas: costo "'+cost.split('\n')[0]+'", saldo 19')
+    # Cambiar pantallas sin renovar (revendedor, 0 créditos) y convertir demo
+    r.wait_for_selector('form[data-form=setScreens]')
+    r.click('form[data-form=setScreens] .seg span:has-text("2 pantallas")')
+    r.click('form[data-form=setScreens] button[type=submit]'); wait_text(r, '#toast', 'Pantallas actualizadas')
+    r.wait_for_selector('form[data-form=renew]')
+    cost=r.inner_text('#renewCost'); r.click('form[data-form=renew] button[type=submit]'); r.wait_for_selector('text=Listo: ana_demo'); assert 'Saldo: 19' in r.inner_text('#modalBody'), r.inner_text('#modalBody'); ok('Pantallas cambiadas sin renovar + Demo → mes completo: costo "'+cost.split('\n')[0]+'", saldo 19')
     r.click('button[data-act=closeModal]')
     # Transfer report
     r.click('nav a[href="#/creditos"]'); r.wait_for_selector('text=Pack Plata'); r.screenshot(path=f'{OUT}/rev-creditos-celular.png', full_page=True)
@@ -127,6 +173,26 @@ with sync_playwright() as p:
     pg.click('button[data-act=revokeDevice][data-name="TV Cuarto"]'); t=toast(pg); assert 'desvinculado' in t
     me=api('GET','/api/me',token=tvtoken); assert me.get('_status')==401, me; ok('Desvincular "TV Cuarto": su sesión queda anulada al instante ('+me.get('message','')+')')
     pg.screenshot(path=f'{OUT}/owner-cliente.png')
+    pg.click('button[data-act=closeModal]')
+    # Etapa 1 Owner: cliente 12 meses → cambiar pantallas sin renovar → sumar 1 mes (13m) → fecha manual
+    pg.click('button[data-act=go][data-href="#/nuevo"]'); pg.wait_for_selector('form[data-form=newCustomer]')
+    pg.click('form[data-form=newCustomer] .seg span:has-text("Mensual")')
+    pg.select_option('form[data-form=newCustomer] select[name=months]', '12')
+    pg.fill('form[data-form=newCustomer] input[name=username]', 'cli_anual')
+    pg.click('form[data-form=newCustomer] button[type=submit]'); pg.wait_for_selector('text=Cliente creado')
+    pg.click('button[data-act=closeModal]')
+    pg.click('nav a[href="#/clientes"]'); pg.wait_for_selector('td:has-text("cli_anual")'); pg.click('td:has-text("cli_anual")')
+    pg.wait_for_selector('form[data-form=setExpiry]')
+    assert '+30 días sumados al vencimiento actual' in pg.inner_text('#renewCost'), pg.inner_text('#renewCost')
+    pg.click('form[data-form=setScreens] .seg span:has-text("3 pantallas")')
+    pg.click('form[data-form=setScreens] button[type=submit]'); wait_text(pg, '#toast', 'Pantallas actualizadas')
+    pg.screenshot(path=f'{OUT}/owner-etapa1-cliente.png')
+    pg.click('form[data-form=renew] button[type=submit]'); pg.wait_for_selector('text=Listo: cli_anual')
+    pg.click('button[data-act=closeModal]')
+    pg.click('td:has-text("cli_anual")'); pg.wait_for_selector('form[data-form=setExpiry]')
+    pg.fill('form[data-form=setExpiry] input[name=expiresAt]', '2028-06-15T20:30')
+    pg.click('form[data-form=setExpiry] button[type=submit]'); wait_text(pg, '#toast', 'Fecha de vencimiento actualizada')
+    assert '15/06/2028' in pg.inner_text('.kv'), pg.inner_text('.kv'); ok('Etapa 1 Owner: pantallas independientes, 12m+1m suma y fecha manual OK')
     pg.click('button[data-act=closeModal]'); pg.click('nav a[href="#/movimientos"]'); pg.wait_for_selector('text=Carga por transferencia'); pg.screenshot(path=f'{OUT}/owner-movimientos.png'); ok('Owner ve el historial completo de créditos')
     # Pause reseller → reseller can't create
     pg.click('nav a[href="#/revendedores"]'); pg.click('td:has-text("rev_juan")'); pg.click('form[data-form=resellerState] .seg span:has-text("Pausado")'); pg.click('form[data-form=resellerState] button[type=submit]'); toast(pg)

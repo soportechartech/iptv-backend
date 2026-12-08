@@ -86,6 +86,66 @@ await step('Renovación de cuenta vigente suma 30 días al vencimiento actual', 
   assert.ok(days > 59.9 && days <= 60, String(days)); assert.equal(r.body.creditBalance, 7);
 });
 
+await step('Etapa 1: cambiar pantallas sin renovar, Owner 12m + 1m = 13m y fecha manual solo Owner', async () => {
+  const o12 = await call('POST', '/api/owner/customers', { token: owner, body: { username: `${P}anual`, kind: 'monthly', months: 12, maxScreens: 1 } });
+  assert.equal(o12.status, 200, JSON.stringify(o12.body));
+  const exp12 = o12.body.customer.subscription.expiresAt;
+  assert.ok((new Date(exp12) - Date.now()) / 86400000 > 359.9, '12 meses iniciales');
+
+  // Cambiar pantallas sin renovar (Owner) y comprobar que vencimiento no cambia
+  const sc = await call('PATCH', `/api/owner/customers/${o12.body.customer.id}`, { token: owner, body: { maxScreens: 3 } });
+  assert.equal(sc.status, 200); assert.equal(sc.body.subscription.maxScreens, 3);
+  assert.equal(sc.body.subscription.expiresAt, exp12);
+
+  // Sumar 1 mes a 12 meses -> debe quedar en ~390 días (13 meses), conservando 3 pantallas
+  const r13 = await call('POST', `/api/owner/customers/${o12.body.customer.id}/renew`, { token: owner, body: { months: 1 } });
+  assert.equal(r13.status, 200);
+  const days13 = (new Date(r13.body.customer.subscription.expiresAt) - Date.now()) / 86400000;
+  assert.ok(days13 > 389.9 && days13 <= 390.5, `esperado ~390 días, dio ${days13}`);
+  assert.equal(r13.body.customer.subscription.maxScreens, 3);
+
+  // Owner ajusta fecha manual
+  const customIso = new Date(Date.now() + 45 * 86400000).toISOString();
+  const man = await call('PATCH', `/api/owner/customers/${o12.body.customer.id}`, { token: owner, body: { expiresAt: customIso } });
+  assert.equal(man.status, 200);
+  assert.ok(Math.abs(new Date(man.body.subscription.expiresAt) - new Date(customIso)) < 2000);
+
+  // Revendedor cambia pantallas de su cliente sin gastar créditos, pero NO puede editar fecha manual
+  const balBefore = (await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance;
+  const rsc = await call('PATCH', `/api/reseller/customers/${monthly.id}`, { token: reseller, body: { maxScreens: 3 } });
+  assert.equal(rsc.status, 200); assert.equal(rsc.body.subscription.maxScreens, 3);
+  assert.equal((await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance, balBefore);
+  await call('PATCH', `/api/reseller/customers/${monthly.id}`, { token: reseller, body: { maxScreens: 2 } });
+  const rExpForbidden = await call('PATCH', `/api/reseller/customers/${monthly.id}`, { token: reseller, body: { expiresAt: customIso } });
+  assert.equal(rExpForbidden.status, 403);
+});
+
+await step('Etapa 3: pantallas sin recargo de créditos (1-3 pantallas = 1 crédito/mes, >3 rechazado)', async () => {
+  // Aunque en settings hubiera recargo heredado, 3 pantallas siempre cuestan 1 crédito por mes
+  await call('PUT', '/api/owner/settings', { token: owner, body: { credit_cost_by_screens: { 1: 1, 2: 2, 3: 3 } } });
+  const before = (await call('GET', '/api/reseller/me', { token: reseller })).body.creditBalance;
+  const r3 = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}tres`, kind: 'monthly', months: 1, maxScreens: 3 } });
+  assert.equal(r3.status, 200, JSON.stringify(r3.body));
+  assert.equal(r3.body.creditBalance, before - 1, '3 pantallas debe descontar solo 1 crédito');
+  const r4 = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}cuatro`, kind: 'monthly', months: 1, maxScreens: 4 } });
+  assert.equal(r4.status, 400, 'máximo 3 pantallas');
+  // Reponer el crédito usado para no alterar los pasos siguientes
+  await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: 1, source: 'manual_adjust', note: 'Restauro test etapa 3' } });
+  await call('PUT', '/api/owner/settings', { token: owner, body: { credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 } } });
+});
+
+await step('Etapa 4: Owner edita plantilla WhatsApp y aplica a todos los revendedores', async () => {
+  const customTpl = '✨ BIENVENIDO A {marca}\nUsuario: {usuario}\nClave: {clave}\nPantallas: {pantallas}\nVence: {vencimiento}\nApp: {apk_url}';
+  const saved = await call('PUT', '/api/owner/settings', { token: owner, body: { whatsapp_template: customTpl } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const f = await call('GET', `/api/reseller/customers/${monthly.id}/whatsapp`, { token: reseller });
+  assert.equal(f.status, 200);
+  assert.ok(f.body.whatsapp.includes('✨ BIENVENIDO A'), f.body.whatsapp);
+  assert.ok(f.body.whatsapp.includes(`Usuario: ${P}mes`), f.body.whatsapp);
+  // Restaurar plantilla por defecto para pruebas restantes
+  await call('PUT', '/api/owner/settings', { token: owner, body: { whatsapp_template: '' } });
+});
+
 await step('Sin saldo: no permite crear cuentas mensuales', async () => {
   await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: -7, source: 'manual_adjust', note: 'Test vaciado' } });
   const r = await call('POST', '/api/reseller/customers', { token: reseller, body: { username: `${P}sinsaldo`, kind: 'monthly' } });
@@ -111,9 +171,9 @@ https://origen.example.com/live/${P}/2.m3u8
 https://origen.example.com/series/${P}/s1e2.mp4
 #EXTINF:-1 group-title="${P} Series" type="series",Mi Serie S01E01
 https://origen.example.com/series/${P}/s1e1.mp4`;
-  const r = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u } });
+  const r = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u, strictType: false } });
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.inserted, 4);
-  const again = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u } });
+  const again = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u, strictType: false } });
   assert.equal(again.body.updated, 4);
   items = (await call('GET', `/api/owner/catalog/items?search=${encodeURIComponent('canal')}`, { token: owner })).body.filter((i) => i.source_url.includes(P));
 });
@@ -147,6 +207,21 @@ await step('Catálogo del cliente: sin source_url y series agrupadas por tempora
   const series = await call('GET', '/api/catalog?type=series', { token: tv });
   const mine = series.body.find((c) => c.name === `${P} Series`);
   assert.deepEqual(mine.series[0].seasons[0].episodes.map((e) => e.episode), [1, 2]);
+});
+
+await step('Etapa 7: /api/home entrega liveChannels, movies y series separados y sin source_url', async () => {
+  const mv = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: `${P} Peli Home`, sourceUrl: `https://origen.example.com/vod/${P}/homepeli.mp4`, categoryName: `${P} Accion` },
+  });
+  assert.equal(mv.status, 200);
+  const h = await call('GET', '/api/home', { token: tv });
+  assert.equal(h.status, 200, JSON.stringify(h.body));
+  assert.ok(!JSON.stringify(h.body).includes('origen.example.com'), 'home nunca debe exponer source_url');
+  assert.ok(Array.isArray(h.body.liveChannels) && h.body.liveChannels.every((x) => x.type === 'live'));
+  assert.ok(Array.isArray(h.body.movies) && h.body.movies.some((x) => x.title === `${P} Peli Home`) && h.body.movies.every((x) => x.type === 'movie'));
+  assert.ok(Array.isArray(h.body.series) && h.body.series.some((s) => s.title === 'Mi Serie' && Array.isArray(s.seasons)));
+  await call('DELETE', `/api/owner/catalog/categories/${mv.body.category_id}`, { token: owner });
 });
 
 let ticketUrl;
@@ -257,6 +332,58 @@ await step('Eliminar categoría (con sus canales) y vaciar canales en lote', asy
   assert.equal(clr.body.deletedItems, 2); assert.equal(clr.body.deletedCategories, 1);
 });
 
+await step('Etapa 2 y 6: crear categoría manual, importar M3U en categoría nueva sin mezclar TV/Películas y mover canales', async () => {
+  const newCat = await call('POST', '/api/owner/catalog/categories', { token: owner, body: { name: `${P} Destino TV`, type: 'live' } });
+  assert.equal(newCat.status, 200, JSON.stringify(newCat.body));
+  const dupCat = await call('POST', '/api/owner/catalog/categories', { token: owner, body: { name: `${P} Destino TV`, type: 'live' } });
+  assert.equal(dupCat.status, 409);
+
+  // Importar M3U con URL .mp4 y /movie/ como TV en vivo (strictType=true por defecto) en categoría nueva
+  const m3uLiveCine = `#EXTM3U
+#EXTINF:-1 group-title="Ignorado",Canal Cine 24/7
+https://origen.example.com/movie/${P}/canal_cine247.mp4
+#EXTINF:-1 group-title="Ignorado",Canal Serie 24/7
+https://origen.example.com/series/${P}/canal_serie247.m3u8`;
+  const imp = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: m3uLiveCine, defaultType: 'live', categoryName: `${P} Cine TV`, forceCategory: true },
+  });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body)); assert.equal(imp.body.inserted, 2);
+
+  // Verificar separación estricta: aparecen en live, NO en movie ni series
+  const liveCat = await call('GET', '/api/catalog?type=live', { token: tv });
+  const movieCat = await call('GET', '/api/catalog?type=movie', { token: tv });
+  const seriesCat = await call('GET', '/api/catalog?type=series', { token: tv });
+  assert.ok(JSON.stringify(liveCat.body).includes('Canal Cine 24/7'), 'Canal Cine 24/7 debe estar en TV en vivo');
+  assert.ok(JSON.stringify(liveCat.body).includes('Canal Serie 24/7'), 'Canal Serie 24/7 debe estar en TV en vivo');
+  assert.ok(!JSON.stringify(movieCat.body).includes('Canal Cine 24/7'), 'Canal TV con .mp4 NO debe mezclarse en Películas');
+  assert.ok(!JSON.stringify(seriesCat.body).includes('Canal Serie 24/7'), 'Canal TV con /series/ NO debe mezclarse en Series');
+
+  // Mover ambos canales en lote a la categoría creada manualmente
+  const imported = (await call('GET', `/api/owner/catalog/items?search=${encodeURIComponent('24/7')}`, { token: owner })).body.filter((i) => i.source_url.includes(P));
+  assert.equal(imported.length, 2);
+  const moved = await call('POST', '/api/owner/catalog/items/move', {
+    token: owner,
+    body: { itemIds: imported.map((i) => i.id), categoryId: newCat.body.id },
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.moved, 2);
+  assert.equal((await call('GET', `/api/owner/catalog/items?categoryId=${newCat.body.id}`, { token: owner })).body.length, 2);
+
+  // Mover 1 canal a una categoría nueva de Películas -> cambia tipo a movie automáticamente
+  const mvMovie = await call('POST', '/api/owner/catalog/items/move', {
+    token: owner,
+    body: { itemIds: [imported[0].id], categoryName: `${P} Pelis Movidas`, type: 'movie' },
+  });
+  assert.equal(mvMovie.status, 200, JSON.stringify(mvMovie.body));
+  assert.equal(mvMovie.body.type, 'movie');
+  const movieAfter = await call('GET', '/api/catalog?type=movie', { token: tv });
+  assert.ok(JSON.stringify(movieAfter.body).includes('Canal Cine 24/7'));
+  // Limpiar categorías de prueba
+  await call('DELETE', `/api/owner/catalog/categories/${newCat.body.id}`, { token: owner });
+  await call('DELETE', `/api/owner/catalog/categories/${mvMovie.body.categoryId}`, { token: owner });
+});
+
 await step('Revendedor suspendido con política "pausar toda su red" corta el servicio; al reactivar vuelve', async () => {
   await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { status: 'paused', suspendPolicy: 'pause_network' } });
   const r = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
@@ -316,6 +443,64 @@ await step('Fuerza bruta de códigos: bloqueo tras 20 intentos fallidos', async 
   let last;
   for (let i = 0; i < 22; i++) last = await call('POST', '/api/pair/activate', { body: { code: '000000', username: `${P}mes`, password: 'tele2024' }, headers: { 'x-forwarded-for': '10.9.9.9' } });
   assert.ok([429].includes(last.status), `status ${last.status}`);
+});
+
+await step('Etapa 5: Web App (/tv) deshabilitada temporalmente y redirige a descarga APK', async () => {
+  const tvPage = await call('GET', '/tv/');
+  assert.equal(tvPage.status, 200);
+  assert.ok(String(tvPage.body).includes('/apk/AstralTV.apk'), 'debe ofrecer descarga de APK');
+  assert.ok(!String(tvPage.body).includes('hls.min.js'), 'no debe cargar el reproductor web');
+  const rootTv = await call('GET', '/', { headers: { 'user-agent': 'SmartTV Tizen' }, redirect: 'manual' });
+  assert.equal(rootTv.status, 302);
+  assert.equal(rootTv.headers.get('location'), '/panel/');
+});
+
+await step('Etapa 12: enriquecimiento automático TMDB (portada, sinopsis, año, puntuación y reparto)', async () => {
+  const { cleanTitleForSearch } = await import('../src/services/tmdb.js');
+  assert.deepEqual(cleanTitleForSearch('The Matrix (1999) 1080p LAT [HD]'), { query: 'The Matrix', year: '1999' });
+  assert.deepEqual(cleanTitleForSearch('Breaking Bad S01E02 720p DUAL'), { query: 'Breaking Bad', year: null });
+
+  const mov = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: 'The Matrix (1999) 1080p LAT', sourceUrl: `https://origen.example.com/vod/${P}/matrix.mp4`, categoryName: `${P} Ciencia Ficcion` },
+  });
+  assert.equal(mov.status, 200, JSON.stringify(mov.body));
+
+  // Sin clave configurada devuelve 400 claro
+  const noKey = await call('POST', `/api/owner/catalog/items/${mov.body.id}/enrich`, { token: owner, body: {} });
+  assert.equal(noKey.status, 400); assert.equal(noKey.body.error, 'tmdb_not_configured');
+
+  // Si hay servidor mock TMDB (TMDB_BASE_URL local en pruebas), validar enriquecimiento completo end-to-end
+  if (process.env.TMDB_BASE_URL && process.env.TMDB_BASE_URL.includes('127.0.0.1')) {
+    await call('PUT', '/api/owner/settings', { token: owner, body: { tmdb_api_key: 'mock-free-key-123' } });
+    const enr = await call('POST', `/api/owner/catalog/items/${mov.body.id}/enrich`, { token: owner, body: { force: true } });
+    assert.equal(enr.status, 200, JSON.stringify(enr.body));
+    assert.equal(enr.body.found, true);
+    assert.ok(enr.body.item.logo_url.includes('image.tmdb.org/t/p/w500/matrix.jpg'), enr.body.item.logo_url);
+    assert.ok(enr.body.item.metadata.overview.includes('realidad simulada'));
+    assert.deepEqual(enr.body.item.metadata.cast, ['Keanu Reeves', 'Laurence Fishburne', 'Carrie-Anne Moss']);
+    assert.equal(enr.body.item.metadata.year, '1999');
+    assert.equal(enr.body.item.metadata.rating, '8.7');
+
+    // Verificar que la app recibe portada, sinopsis y reparto en /api/catalog y /api/home
+    const h = await call('GET', '/api/home', { token: tv });
+    const mHome = h.body.movies.find((x) => x.id === mov.body.id);
+    assert.ok(mHome && mHome.metadata.overview.includes('realidad simulada'), JSON.stringify(mHome));
+    assert.ok(mHome.metadata.cast.includes('Keanu Reeves'));
+
+    // Probar lote sobre una segunda película sin portada
+    const mov2 = await call('POST', '/api/owner/catalog/items', {
+      token: owner,
+      body: { type: 'movie', title: 'Inception 4K', sourceUrl: `https://origen.example.com/vod/${P}/inception.mp4`, categoryId: mov.body.category_id },
+    });
+    assert.equal(mov2.status, 200);
+    const batch = await call('POST', '/api/owner/catalog/enrich', { token: owner, body: { type: 'movie', force: true, limit: 10 } });
+    assert.equal(batch.status, 200, JSON.stringify(batch.body));
+    assert.ok(batch.body.enriched >= 1, JSON.stringify(batch.body));
+
+    await call('PUT', '/api/owner/settings', { token: owner, body: { tmdb_api_key: '' } });
+  }
+  await call('DELETE', `/api/owner/catalog/categories/${mov.body.category_id}`, { token: owner });
 });
 
 console.log(`\n${passed} pruebas OK`);

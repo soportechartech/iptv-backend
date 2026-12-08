@@ -25,8 +25,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,13 +75,16 @@ private fun progressOf(id: String): Float {
 @Composable
 private fun isWide() = Device.isTv || LocalConfiguration.current.screenWidthDp >= 600
 
-/** Carga un catálogo (con caché) y maneja error/reintento. */
+/** Carga un catálogo (reactivo al mapa Store.catalogs para reflejar pull-to-refresh al instante). */
 @Composable
 private fun rememberCatalog(type: String): Pair<List<Category>?, String?> {
-    var cats by remember(type) { mutableStateOf(Store.catalogs[type]) }
+    val cats = Store.catalogs[type]
     var error by remember(type) { mutableStateOf<String?>(null) }
-    LaunchedEffect(type) {
-        if (cats == null) try { cats = Store.catalog(type) } catch (e: ApiException) { error = e.message }
+    LaunchedEffect(type, cats == null) {
+        if (cats == null) {
+            error = null
+            try { Store.catalog(type) } catch (e: ApiException) { error = e.message }
+        }
     }
     return cats to error
 }
@@ -87,15 +92,46 @@ private fun rememberCatalog(type: String): Pair<List<Category>?, String?> {
 // ---------------- Inicio ----------------
 
 @Composable
-fun HomeSection(open: (Item, List<Item>) -> Unit, onRetry: () -> Unit) {
-    val home = Store.home ?: return Loading()
-    val favs = home.favorites.filter { Store.favorites[it.id] == true }
-    val rails = listOf(
-        "Seguir viendo" to home.continueWatching,
-        "Mis favoritos" to favs,
-        "Destacados" to home.featured,
-    ).filter { it.second.isNotEmpty() }
+private fun HomeRowHeader(title: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = AstralColors.Text, modifier = Modifier.weight(1f))
+        if (actionLabel != null && onAction != null) {
+            Focusable(onClick = onAction, shape = RoundedCornerShape(999.dp), focusScale = 1.05f) {
+                Text(
+                    actionLabel,
+                    color = AstralColors.Accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.background(AstralColors.Panel).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeSection(
+    open: (Item, List<Item>) -> Unit,
+    openSeries: (Series) -> Unit,
+    onGoSection: (Section) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val home = Store.home ?: return Loading()
+    val scope = rememberCoroutineScope()
+    val favs = home.favorites.filter { Store.favorites[it.id] == true }
+    val hasAny = home.continueWatching.isNotEmpty() || favs.isNotEmpty() ||
+        home.liveChannels.isNotEmpty() || home.movies.isNotEmpty() || home.series.isNotEmpty()
+
+    PullToRefreshBox(
+        isRefreshing = Store.refreshing,
+        onRefresh = { scope.launch { runCatching { Store.refreshAll() } } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         items(home.announcements) { a ->
             Box(
@@ -103,47 +139,109 @@ fun HomeSection(open: (Item, List<Item>) -> Unit, onRetry: () -> Unit) {
                     .background(AstralColors.Accent.copy(alpha = 0.25f)).padding(14.dp),
             ) { Text("📣 $a", color = AstralColors.Text, fontSize = 15.sp) }
         }
-        if (rails.isEmpty()) item {
-            Message("¡Bienvenido a ${Store.brand}!", "Elegí TV en vivo, Películas o Series en el menú.", Modifier.height(320.dp)) {
+        if (!hasAny) item {
+            Message("¡Bienvenido a ${Store.brand}!", "Todavía no hay contenido cargado. Probá actualizar en unos minutos.", Modifier.height(320.dp)) {
                 AButton("Actualizar", onRetry, primary = false)
             }
         }
-        rails.forEach { (title, list) ->
-            item(key = title) {
-                SectionTitle(title)
+        if (home.continueWatching.isNotEmpty()) {
+            item(key = "continueWatching") {
+                HomeRowHeader("Seguir viendo")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
-                    items(list, key = { title + it.id }) { it ->
-                        if (it.type == "live") ChannelCard(it.title, it.logo, { open(it, list) })
-                        else PosterCard(it.title, it.logo, { open(it, list) }, progress = progressOf(it.id))
+                    items(home.continueWatching, key = { "cw_" + it.id }) { it ->
+                        PosterCard(it.title, it.logo, { open(it, home.continueWatching) }, progress = progressOf(it.id))
+                    }
+                }
+            }
+        }
+        if (favs.isNotEmpty()) {
+            item(key = "favorites") {
+                HomeRowHeader("Mis favoritos")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(favs, key = { "fav_" + it.id }) { it ->
+                        if (it.type == "live") ChannelCard(it.title, it.logo, { open(it, favs) })
+                        else PosterCard(it.title, it.logo, { open(it, favs) }, progress = progressOf(it.id))
+                    }
+                }
+            }
+        }
+        // Orden exacto solicitado: 1. TV en vivo -> 2. Películas -> 3. Series
+        if (home.liveChannels.isNotEmpty()) {
+            item(key = "home_live") {
+                HomeRowHeader("TV en vivo", "Ver categorías ›") { onGoSection(Section.Live) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(home.liveChannels, key = { "live_" + it.id }) { ch ->
+                        ChannelCard(ch.title, ch.logo, { open(ch, home.liveChannels) })
+                    }
+                }
+            }
+        }
+        if (home.movies.isNotEmpty()) {
+            item(key = "home_movies") {
+                HomeRowHeader("Películas", "Ver categorías ›") { onGoSection(Section.Movies) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(home.movies, key = { "mov_" + it.id }) { mv ->
+                        PosterCard(mv.title, mv.logo, { open(mv, home.movies) }, progress = progressOf(mv.id))
+                    }
+                }
+            }
+        }
+        if (home.series.isNotEmpty()) {
+            item(key = "home_series") {
+                HomeRowHeader("Series", "Ver categorías ›") { onGoSection(Section.Series) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                    items(home.series, key = { "ser_" + it.title }) { s ->
+                        PosterCard(s.title, s.logo, { openSeries(s) })
                     }
                 }
             }
         }
     }
+    }
 }
 
 // ---------------- TV en vivo ----------------
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveSection(open: (Item, List<Item>) -> Unit) {
     val (cats, error) = rememberCatalog("live")
-    if (error != null) return Message("No se pudo cargar", error)
+    val scope = rememberCoroutineScope()
+    if (error != null) return Message("No se pudo cargar", error) {
+        AButton("Reintentar", { scope.launch { runCatching { Store.refreshAll("live") } } }, primary = false)
+    }
     if (cats == null) return Loading()
-    if (cats.isEmpty()) return Message("Todavía no hay canales")
+    if (cats.isEmpty()) return PullToRefreshBox(
+        isRefreshing = Store.refreshing,
+        onRefresh = { scope.launch { runCatching { Store.refreshAll("live") } } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Message("Todavía no hay canales", "Deslizá hacia abajo o tocá Actualizar para recargar.", Modifier.height(320.dp)) {
+                AButton("Actualizar", { scope.launch { runCatching { Store.refreshAll("live") } } }, primary = false)
+            }
+        }
+    }
     var sel by remember { mutableIntStateOf(0) }
     val cat = cats[sel.coerceIn(0, cats.size - 1)]
     val wide = isWide()
 
     val channels: @Composable (Modifier) -> Unit = { m ->
-        LazyColumn(m, verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
-            itemsIndexed(cat.items, key = { _, it -> it.id }) { i, it ->
-                ListRow({ open(it, cat.items) }) { focused ->
-                    Text("${i + 1}".padStart(3), color = AstralColors.Muted, fontSize = 15.sp, modifier = Modifier.width(36.dp))
-                    Box(Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)).background(AstralColors.Panel2)) {
-                        Logo(it.logo, it.title, Modifier.fillMaxSize().padding(3.dp), ContentScale.Fit)
+        PullToRefreshBox(
+            isRefreshing = Store.refreshing,
+            onRefresh = { scope.launch { runCatching { Store.refreshAll("live") } } },
+            modifier = m,
+        ) {
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
+                itemsIndexed(cat.items, key = { _, it -> it.id }) { i, it ->
+                    ListRow({ open(it, cat.items) }) { focused ->
+                        Text("${i + 1}".padStart(3), color = AstralColors.Muted, fontSize = 15.sp, modifier = Modifier.width(36.dp))
+                        Box(Modifier.size(width = 64.dp, height = 36.dp).clip(RoundedCornerShape(6.dp)).background(AstralColors.Panel2)) {
+                            Logo(it.logo, it.title, Modifier.fillMaxSize().padding(3.dp), ContentScale.Fit)
+                        }
+                        Text(it.title, color = AstralColors.Text, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (Store.favorites[it.id] == true) Text("♥", color = AstralColors.Accent)
                     }
-                    Text(it.title, color = if (focused) Color.White else AstralColors.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (Store.favorites[it.id] == true) Text("♥", color = AstralColors.Accent2)
                 }
             }
         }
@@ -154,7 +252,7 @@ fun LiveSection(open: (Item, List<Item>) -> Unit) {
             LazyColumn(Modifier.width(230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
                 itemsIndexed(cats, key = { _, c -> c.id }) { i, c ->
                     ListRow({ sel = i }, selected = i == sel, onFocus = { sel = i }) { focused ->
-                        Text(c.name, color = if (focused) Color.White else AstralColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(c.name, color = AstralColors.Text, fontWeight = if (focused || i == sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text("${c.items.size}", color = AstralColors.Muted, fontSize = 13.sp)
                     }
                 }
@@ -174,7 +272,12 @@ private fun CategoryChips(names: List<String>, selected: Int, onSelect: (Int) ->
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp)) {
         itemsIndexed(names) { i, n ->
             Focusable({ onSelect(i) }, selected = i == selected, shape = RoundedCornerShape(20.dp), focusScale = 1.04f) {
-                Text(n, color = AstralColors.Text, fontSize = 14.sp, modifier = Modifier.background(AstralColors.Panel).padding(horizontal = 14.dp, vertical = 8.dp))
+                Text(
+                    n,
+                    color = if (i == selected) Color.White else AstralColors.Text,
+                    fontSize = 14.sp,
+                    modifier = Modifier.background(if (i == selected) AstralColors.Accent else AstralColors.Panel).padding(horizontal = 14.dp, vertical = 8.dp),
+                )
             }
         }
     }
@@ -184,12 +287,30 @@ private fun CategoryChips(names: List<String>, selected: Int, onSelect: (Int) ->
 
 private data class Tile(val title: String, val logo: String?, val item: Item?, val series: Series?)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Series) -> Unit) {
     val (cats, error) = rememberCatalog(type)
-    if (error != null) return Message("No se pudo cargar", error)
+    val scope = rememberCoroutineScope()
+    if (error != null) return Message("No se pudo cargar", error) {
+        AButton("Reintentar", { scope.launch { runCatching { Store.refreshAll(type) } } }, primary = false)
+    }
     if (cats == null) return Loading()
-    if (cats.isEmpty()) return Message(if (type == "movie") "Todavía no hay películas" else "Todavía no hay series")
+    if (cats.isEmpty()) return PullToRefreshBox(
+        isRefreshing = Store.refreshing,
+        onRefresh = { scope.launch { runCatching { Store.refreshAll(type) } } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Message(
+                if (type == "movie") "Todavía no hay películas" else "Todavía no hay series",
+                "Deslizá hacia abajo o tocá Actualizar para recargar.",
+                Modifier.height(320.dp),
+            ) {
+                AButton("Actualizar", { scope.launch { runCatching { Store.refreshAll(type) } } }, primary = false)
+            }
+        }
+    }
 
     var sel by remember(type) { mutableIntStateOf(0) }
     var query by remember(type) { mutableStateOf("") }
@@ -222,15 +343,21 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
                     Text(if (type == "movie") "${tiles.size} películas" else "${tiles.size} series", color = AstralColors.Muted, fontSize = 14.sp)
                 }
             }
-            if (tiles.isEmpty()) Message("Sin resultados")
-            else LazyVerticalGrid(
-                GridCells.Adaptive(140.dp), Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            PullToRefreshBox(
+                isRefreshing = Store.refreshing,
+                onRefresh = { scope.launch { runCatching { Store.refreshAll(type) } } },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
-                items(tiles, key = { (it.item?.id ?: "") + it.title }) { t ->
-                    PosterCard(t.title, t.logo, {
-                        if (t.series != null) openSeries(t.series) else t.item?.let { open(it, emptyList()) }
-                    }, progress = t.item?.let { progressOf(it.id) } ?: 0f)
+                if (tiles.isEmpty()) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { Message("Sin resultados", modifier = Modifier.height(260.dp)) }
+                else LazyVerticalGrid(
+                    GridCells.Adaptive(140.dp), Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(tiles, key = { (it.item?.id ?: "") + it.title }) { t ->
+                        PosterCard(t.title, t.logo, {
+                            if (t.series != null) openSeries(t.series) else t.item?.let { open(it, emptyList()) }
+                        }, progress = t.item?.let { progressOf(it.id) } ?: 0f)
+                    }
                 }
             }
         }
@@ -241,7 +368,7 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
             LazyColumn(Modifier.width(220.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(6.dp)) {
                 itemsIndexed(cats, key = { _, c -> c.id }) { i, c ->
                     ListRow({ sel = i; query = "" }, selected = i == sel && query.isBlank(), onFocus = { if (query.isBlank()) sel = i }) { focused ->
-                        Text(c.name, color = if (focused) Color.White else AstralColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(c.name, color = AstralColors.Text, fontWeight = if (focused || (i == sel && query.isBlank())) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -258,6 +385,37 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
 // ---------------- Fichas ----------------
 
 @Composable
+private fun VodMetaBlock(year: String?, rating: String?, genres: List<String>, overview: String?, cast: List<String>, compact: Boolean = false) {
+    val metaLine = buildList {
+        if (!year.isNullOrBlank()) add(year)
+        if (!rating.isNullOrBlank()) add("★ $rating")
+        if (genres.isNotEmpty()) add(genres.joinToString(" · "))
+    }.joinToString("  •  ")
+    if (metaLine.isNotBlank()) {
+        Text(metaLine, color = AstralColors.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+    if (!overview.isNullOrBlank()) {
+        Text(
+            overview,
+            color = AstralColors.Text,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+            maxLines = if (compact) 4 else 12,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (cast.isNotEmpty()) {
+        Text(
+            "Reparto: ${cast.joinToString(", ")}",
+            color = AstralColors.Muted,
+            fontSize = 13.sp,
+            maxLines = if (compact) 2 else 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 fun MovieDetail(item: Item, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -267,6 +425,7 @@ fun MovieDetail(item: Item, onBack: () -> Unit) {
     LaunchedEffect(item.id) { runCatching { first.requestFocus() } }
 
     DetailLayout(item.title, item.logo) {
+        VodMetaBlock(item.year, item.rating, item.genres, item.overview, item.cast)
         if (pos > 30) Text("Viste hasta ${fmtTime(pos)}", color = AstralColors.Muted, fontSize = 15.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AButton(if (pos > 30) "▶ Continuar" else "▶ Reproducir", {
@@ -299,6 +458,7 @@ fun SeriesDetail(series: Series, onBack: () -> Unit) {
     }
 
     DetailLayout(series.title, series.logo, scroll = false) {
+        VodMetaBlock(series.year, series.rating, series.genres, series.overview, series.cast, compact = true)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (lastSeen != null) AButton("▶ Seguir viendo", { play(lastSeen) }, Modifier.focusRequester(first))
             else AButton("▶ Ver desde el principio", { all.firstOrNull()?.let { play(it) } }, Modifier.focusRequester(first))
@@ -310,8 +470,8 @@ fun SeriesDetail(series: Series, onBack: () -> Unit) {
             items(eps, key = { it.id }) { ep ->
                 val p = progressOf(ep.id)
                 ListRow({ play(ep) }) { focused ->
-                    Text(ep.episode?.let { "E$it" } ?: "•", color = AstralColors.Accent2, fontWeight = FontWeight.Bold, modifier = Modifier.width(44.dp))
-                    Text(ep.title, color = if (focused) Color.White else AstralColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(ep.episode?.let { "E$it" } ?: "•", color = AstralColors.Accent, fontWeight = FontWeight.Bold, modifier = Modifier.width(44.dp))
+                    Text(ep.title, color = AstralColors.Text, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (p > 0.9f) Text("✓ visto", color = AstralColors.Ok, fontSize = 13.sp)
                     else if (p > 0.01f) Text("${(p * 100).toInt()}%", color = AstralColors.Muted, fontSize = 13.sp)
                 }
@@ -328,7 +488,7 @@ private fun DetailLayout(title: String, logo: String?, scroll: Boolean = true, b
             if (scroll) m.verticalScroll(rememberScrollState()) else m,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AstralColors.Text)
             body()
         }
     }
@@ -365,19 +525,25 @@ fun AccountSection(onLogout: () -> Unit) {
     val daysLeft = exp?.let { ((it - System.currentTimeMillis()) / 86_400_000L).toInt() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Mi cuenta", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Mi cuenta", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = AstralColors.Text)
         InfoRow("Usuario", me.username)
         InfoRow("Plan", if (me.isDemo) "Prueba de ${me.demoHours} h" else "Suscripción")
         InfoRow("Pantallas a la vez", "${me.maxScreens}")
         InfoRow("Vence", expText + (daysLeft?.let { if (it >= 0) "  (faltan $it días)" else "  (vencido)" } ?: ""))
         InfoRow("Este equipo", (if (Device.isTv) "TV · " else "") + android.os.Build.MODEL)
         InfoRow("Versión de la app", BuildConfig.VERSION_NAME)
-        InfoRow("Servidor", Api.base.removePrefix("https://"))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+            AButton(
+                if (Store.darkMode) "☀️ Modo claro" else "🌙 Modo oscuro",
+                { Store.toggleDarkMode() },
+                primary = false,
+            )
             AButton("Buscar actualización", {
                 updateMsg = "Buscando…"
                 scope.launch { updateMsg = Updater.check(force = true) }
             }, primary = false)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AButton("Cerrar sesión", {
                 Prefs.token = null
                 onLogout()

@@ -41,24 +41,63 @@ async function sendFile(reply, rel, headers = SECURITY, root = ROOT) {
   return reply.send(data);
 }
 
+const TV_DISABLED_HTML = `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AstralTV · App Android</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#000;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .card{max-width:440px;width:100%;background:#110b1a;border:1px solid #2d1f47;border-radius:16px;padding:28px;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+  .badge{display:inline-block;padding:4px 12px;border-radius:999px;background:rgba(138,43,255,.18);color:#c69cff;font-size:12px;font-weight:700;margin-bottom:12px}
+  h1{margin:0 0 10px;font-size:24px}
+  p{margin:0 0 20px;color:#b8a9d6;line-height:1.5;font-size:15px}
+  .btn{display:block;padding:13px 18px;border-radius:10px;background:#8A2BFF;color:#fff;text-decoration:none;font-weight:700;margin-bottom:10px}
+  .btn:hover{background:#5A00CC}
+  .btn.alt{background:transparent;border:1px solid #2d1f47;color:#fff;font-weight:600}
+</style>
+</head>
+<body>
+  <div class="card">
+    <img src="/panel/logo.png" alt="AstralTV" style="width:64px;height:64px;border-radius:14px;margin-bottom:10px">
+    <div class="badge">AstralTV</div>
+    <h1>Versión web pausada</h1>
+    <p>Para ofrecerte la mejor estabilidad, el reproductor web está deshabilitado temporalmente. Descargá nuestra app oficial para Android, TV Box, Android TV y Fire TV.</p>
+    <a class="btn" href="/apk/AstralTV.apk">📲 Descargar App Android (APK)</a>
+    <a class="btn alt" href="/activar">📺 Activar una TV con código</a>
+  </div>
+</body>
+</html>`;
+
+function sendTvDisabled(reply) {
+  return reply.code(200).headers(SECURITY).header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-cache').send(TV_DISABLED_HTML);
+}
+
 export default async function webRoutes(app) {
-  // Un Smart TV que entra a la raíz va directo a la Web App TV; el resto, al panel
-  app.get('/', async (req, reply) => reply.redirect(TV_UA.test(req.headers['user-agent'] ?? '') ? '/tv/' : '/panel/'));
+  // Un Smart TV que entra a la raíz va a /tv/ solo si la Web App está habilitada; el resto, al panel
+  app.get('/', async (req, reply) => reply.redirect(config.enableWebTv && TV_UA.test(req.headers['user-agent'] ?? '') ? '/tv/' : '/panel/'));
   app.get('/panel', async (req, reply) => reply.redirect('/panel/'));
   app.get('/panel/', async (req, reply) => sendFile(reply, 'panel/index.html'));
   app.get('/panel/*', async (req, reply) => sendFile(reply, path.join('panel', req.params['*'])));
   app.get('/activar', async (req, reply) => sendFile(reply, 'activar/index.html'));
   app.get('/activar/*', async (req, reply) => sendFile(reply, path.join('activar', req.params['*'])));
 
-  // Web App cliente / modo Smart TV (Samsung Tizen, LG webOS, navegador)
-  app.get('/tv', async (req, reply) => reply.redirect('/tv/'));
-  app.get('/tv/', async (req, reply) => sendFile(reply, 'tv/index.html', TV_SECURITY));
-  app.get('/tv/vendor/:file', async (req, reply) => {
-    const rel = VENDOR[req.params.file];
-    if (!rel) return reply.code(404).send({ error: 'not_found', message: 'No encontrado' });
-    return sendFile(reply, rel, TV_SECURITY, MODULES);
-  });
-  app.get('/tv/*', async (req, reply) => sendFile(reply, path.join('tv', req.params['*']), TV_SECURITY));
+  // Web App cliente / modo Smart TV (deshabilitada por defecto para cuidar recursos del servidor)
+  if (config.enableWebTv) {
+    app.get('/tv', async (req, reply) => reply.redirect('/tv/'));
+    app.get('/tv/', async (req, reply) => sendFile(reply, 'tv/index.html', TV_SECURITY));
+    app.get('/tv/vendor/:file', async (req, reply) => {
+      const rel = VENDOR[req.params.file];
+      if (!rel) return reply.code(404).send({ error: 'not_found', message: 'No encontrado' });
+      return sendFile(reply, rel, TV_SECURITY, MODULES);
+    });
+    app.get('/tv/*', async (req, reply) => sendFile(reply, path.join('tv', req.params['*']), TV_SECURITY));
+  } else {
+    app.get('/tv', async (req, reply) => sendTvDisabled(reply));
+    app.get('/tv/', async (req, reply) => sendTvDisabled(reply));
+    app.get('/tv/*', async (req, reply) => sendTvDisabled(reply));
+  }
 
   // Descarga del APK de AstralTV (celulares, TV Box, Fire TV con Downloader). Los archivos viven en APK_DIR.
   app.get('/apk', async (req, reply) => reply.redirect('/apk/AstralTV.apk'));

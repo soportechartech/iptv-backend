@@ -3,10 +3,18 @@ const TZ = 'America/Argentina/Buenos_Aires';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const fmtDate = (d) => (d ? new Date(d).toLocaleString('es-AR', { timeZone: TZ, day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-');
+const fmtDate = (d) => (d ? new Date(d).toLocaleString('es-AR', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-');
 const fmtDay = (d) => (d ? new Date(d).toLocaleDateString('es-AR', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit' }) : '-');
 const money = (n) => (n == null || n === '' ? '-' : '$' + Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 }));
 const plural = (n, a, b) => `${n} ${Number(n) === 1 ? a : b}`;
+function toARInput(iso) {
+  if (!iso) return '';
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour === '24' ? '00' : p.hour}:${p.minute}`;
+}
+const fromARInput = (val) => (val ? new Date(`${val}:00-03:00`).toISOString() : null);
 
 const SOURCES = {
   mercadopago: 'Compra Mercado Pago', mp_refund: 'Devolución / contracargo MP', manual_transfer: 'Carga por transferencia',
@@ -96,9 +104,8 @@ function badgeCustomer(c) {
   return '<span class="badge ok">Activo</span>';
 }
 const loading = () => '<div class="empty">Cargando…</div>';
-function costOf(screens, months) {
-  const map = S.me?.creditCostByScreens || S.settings?.credit_cost_by_screens || { 1: 1, 2: 1, 3: 1 };
-  return (map[String(screens)] ?? 1) * months;
+function costOf(_screens, months) {
+  return Number(months) || 1;
 }
 function waLink(text, phone) {
   const p = String(phone || '').replace(/\D/g, '');
@@ -137,6 +144,17 @@ document.addEventListener('change', (e) => {
   if (f && LIVE[f.dataset.live]) LIVE[f.dataset.live](f);
 });
 const LIVE = {};
+function applyTheme(next) {
+  const theme = next || localStorage.getItem('panel.theme') || 'dark';
+  if (theme === 'light') document.documentElement.dataset.theme = 'light';
+  else document.documentElement.removeAttribute('data-theme');
+  localStorage.setItem('panel.theme', theme);
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'light' ? '#ffffff' : '#000000');
+  $$('[data-act="toggleTheme"]').forEach((b) => { b.textContent = theme === 'light' ? '🌙 Oscuro' : '☀️ Claro'; });
+}
+applyTheme();
+ACT.toggleTheme = () => applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 ACT.closeModal = closeModal;
 ACT.copyFicha = () => copyText($('#fichaText').textContent);
 ACT.copy = (d) => copyText(d.text);
@@ -271,14 +289,30 @@ async function openCustomer(id) {
         <button class="btn sm danger shrink" data-act="revokeDevice" data-cid="${c.id}" data-id="${d.id}" data-name="${esc(d.name || 'este equipo')}">Desvincular</button></div>`).join('') : '<div class="muted small">Ninguno todavía. Usá "Vincular TV" o que el cliente ingrese con usuario y clave.</div>'}
     </div>
 
-    <form class="card" style="margin-top:14px" data-form="renew" data-live="renewCost">
-      <h3>${renewLabel}</h3>
-      <input type="hidden" name="id" value="${c.id}"><input type="hidden" name="demo" value="${s.isDemo ? 1 : 0}">
-      <label>Duración</label>${seg('months', s.isDemo ? [[1, '1 mes']] : months, 1)}
-      <label>Pantallas</label>${seg('maxScreens', [[1, '1'], [2, '2'], [3, '3']], s.maxScreens)}
-      <div class="cost" id="renewCost"></div>
-      <button class="btn primary block" type="submit">${renewLabel}</button>
+    <form class="card" style="margin-top:14px" data-form="setScreens">
+      <h3>🖥️ Pantallas simultáneas</h3>
+      <input type="hidden" name="id" value="${c.id}">
+      ${seg('maxScreens', [[1, '1 pantalla'], [2, '2 pantallas'], [3, '3 pantallas']], s.maxScreens)}
+      <div class="hint">Cambiar pantallas no renueva ni descuenta créditos (máx. 3).</div>
+      <button class="btn block" type="submit" style="margin-top:10px">Guardar pantallas</button>
     </form>
+
+    <form class="card" style="margin-top:14px" data-form="renew" data-live="renewCost">
+      <h3>${s.isDemo ? '📅 Activar mes completo' : '📅 Sumar meses (renovar)'}</h3>
+      <input type="hidden" name="id" value="${c.id}"><input type="hidden" name="demo" value="${s.isDemo ? 1 : 0}">
+      <label>${s.isDemo ? 'Duración' : 'Meses a sumar'}</label>${seg('months', s.isDemo ? [[1, '1 mes']] : months, 1)}
+      <div class="cost" id="renewCost"></div>
+      <button class="btn primary block" type="submit" id="renewBtn">${renewLabel}</button>
+    </form>
+
+    ${isOwner() ? `<form class="card" style="margin-top:14px" data-form="setExpiry">
+      <h3>🗓️ Ajustar fecha de vencimiento</h3>
+      <input type="hidden" name="id" value="${c.id}">
+      <label>Vencimiento (hora de Argentina)</label>
+      <input type="datetime-local" name="expiresAt" value="${esc(toARInput(s.expiresAt))}" required>
+      <div class="hint">Solo administrador: te permite fijar manualmente cualquier fecha y hora exacta.</div>
+      <button class="btn block" type="submit" style="margin-top:10px">Guardar fecha</button>
+    </form>` : ''}
 
     <div class="actions">
       <button class="btn" data-act="ficha" data-id="${c.id}" data-phone="${esc(c.phone || '')}">📋 Ficha WhatsApp</button>
@@ -298,20 +332,44 @@ LIVE.renewCost = (f) => {
   const d = formData(f);
   const box = $('#renewCost');
   if (!box) return;
-  if (isOwner()) { box.innerHTML = 'Sin costo: lo hacés vos como administrador y no descuenta créditos a nadie.'; return; }
-  const cost = costOf(d.maxScreens, Number(d.months));
   const c = window.__cust;
-  const base = !c.subscription.isDemo && c.subscription.state === 'active' ? new Date(c.subscription.expiresAt) : new Date();
-  const days = Number(d.months) * (S.me.daysPerCredit || 30);
-  const newExp = new Date(base.getTime() + days * 86400e3);
+  const months = Number(d.months);
+  const daysPerCredit = S.me?.daysPerCredit || S.settings?.days_per_credit || 30;
+  const days = months * daysPerCredit;
+  const expMs = new Date(c.subscription.expiresAt).getTime();
+  const addsToCurrent = !c.subscription.isDemo && expMs > Date.now();
+  const base = addsToCurrent ? expMs : Date.now();
+  const newExp = new Date(base + days * 86400e3);
+  const btn = $('#renewBtn');
+  if (btn) btn.textContent = c.subscription.isDemo ? 'Activar mes completo' : `Sumar ${plural(months, 'mes', 'meses')}`;
+  const expLine = `<span class="muted">Nuevo vencimiento: <b>${fmtDate(newExp)}</b>${addsToCurrent ? ` (+${days} días sumados al vencimiento actual)` : ' (arranca desde hoy)'}</span>`;
+  if (isOwner()) {
+    box.innerHTML = `Sin costo: como administrador no descuenta créditos.<br>${expLine}`;
+    return;
+  }
+  const cost = costOf(c.subscription.maxScreens, months);
   const after = S.me.creditBalance - cost;
-  box.innerHTML = `Cuesta <b>${plural(cost, 'crédito', 'créditos')}</b> · te quedan <b class="${after < 0 ? 'neg' : ''}">${after}</b><br>
-    <span class="muted">Nuevo vencimiento: ${fmtDate(newExp)}${c.subscription.state === 'active' && !c.subscription.isDemo ? ' (se suman a los días que le quedan)' : ''}</span>`;
+  box.innerHTML = `Cuesta <b>${plural(cost, 'crédito', 'créditos')}</b> · te quedan <b class="${after < 0 ? 'neg' : ''}">${after}</b><br>${expLine}`;
+};
+FORM.setScreens = async (d) => {
+  const maxScreens = Number(d.maxScreens);
+  await PATCH(`${custBase()}/${d.id}`, { maxScreens });
+  toast(`Pantallas actualizadas a ${maxScreens} ✔`, 'ok');
+  openCustomer(d.id); render();
+};
+FORM.setExpiry = async (d) => {
+  const iso = fromARInput(d.expiresAt);
+  if (!iso) throw new Error('Elegí una fecha y hora válida');
+  await PATCH(`/api/owner/customers/${d.id}`, { expiresAt: iso });
+  toast('Fecha de vencimiento actualizada ✔', 'ok');
+  openCustomer(d.id); render();
 };
 FORM.renew = async (d) => {
-  const label = d.demo === '1' ? 'activar el mes completo' : 'renovar';
-  if (!isOwner() && !confirm(`¿Confirmás ${label}? Se descuentan ${plural(costOf(d.maxScreens, Number(d.months)), 'crédito', 'créditos')}.`)) return;
-  const r = await POST(`${custBase()}/${d.id}/renew`, { months: Number(d.months), maxScreens: Number(d.maxScreens) });
+  const c = window.__cust;
+  const months = Number(d.months);
+  const label = d.demo === '1' ? 'activar el mes completo' : `sumar ${plural(months, 'mes', 'meses')}`;
+  if (!isOwner() && !confirm(`¿Confirmás ${label}? Se descuentan ${plural(costOf(c.subscription.maxScreens, months), 'crédito', 'créditos')}.`)) return;
+  const r = await POST(`${custBase()}/${d.id}/renew`, { months });
   if (r.creditBalance != null && S.me) S.me.creditBalance = r.creditBalance;
   toast(r.converted ? 'Demo convertida a mes completo ✔' : 'Renovado ✔', 'ok');
   openModal('Listo: ' + r.customer.username, fichaHtml(r.whatsapp, window.__cust?.phone,
@@ -439,7 +497,7 @@ async function resellerHome(el) {
       <button class="btn" data-act="pairPick">📺 Vincular una TV</button>
     </div>
     <div class="card"><h3>⏰ Por vencer en 72 hs</h3>${exp.length ? customersTable(exp) : '<div class="empty">Ninguno por ahora 👌</div>'}</div>
-    <p class="small muted">1 crédito = ${m.daysPerCredit} días · costo por pantallas: ${Object.entries(m.creditCostByScreens).map(([k, v]) => `${k} pant. = ${v}`).join(' · ')}</p>`;
+    <p class="small muted">1 crédito = ${m.daysPerCredit} días · hasta 3 pantallas simultáneas incluidas sin recargo de créditos</p>`;
 }
 ACT.pairPick = async () => {
   const rows = await GET(`${custBase()}?filter=active&limit=500`);
@@ -704,6 +762,7 @@ async function ownerContent(el, q) {
   el.innerHTML = `<div class="top"><h2>Contenido</h2>
       <div class="row-acts shrink">
         <button class="btn primary" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button>
+        ${hasAnything ? '<button class="btn" data-act="enrichCatalogModal">✨ Portadas TMDB</button>' : ''}
         ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
       </div></div>
 
@@ -725,13 +784,23 @@ async function ownerContent(el, q) {
         <input type="hidden" name="t" value="${esc(activeType)}">
         <button class="btn shrink" type="submit">Buscar</button>
       </form>
-      ${pageItems.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
+      ${pageItems.length ? `<div id="bulkBar" class="bulk-bar hidden">
+        <span><b id="bulkCount">0</b> seleccionados</span>
+        <div class="row-acts">
+          <button class="btn sm primary" type="button" data-act="moveItemsModal">📂 Mover a categoría</button>
+          <button class="btn sm" type="button" data-act="clearSelection">Limpiar</button>
+        </div>
+      </div>
+      <div class="tablewrap"><table class="list resp"><thead><tr><th class="chk-col"><input type="checkbox" id="selAllItems" aria-label="Seleccionar todos"></th><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
         ${pageItems.map((i) => `<tr>
+          <td class="chk-col" data-l="Elegir"><input type="checkbox" class="item-chk" value="${i.id}" aria-label="Seleccionar ${esc(i.title)}"></td>
           <td class="main-cell">${i.logo_url ? `<img class="item-logo" src="${esc(i.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}${esc(i.title)}${!activeCat && i.category_name ? ` <span class="muted small">· ${esc(i.category_name)}</span>` : ''}</td>
           <td data-l="Tipo">${TYPES[i.type]}</td>
           <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
           <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
           <td data-l="Acciones"><span class="row-acts">
+            ${i.type !== 'live' ? `<button class="btn sm" data-act="enrichItem" data-id="${i.id}" title="Buscar portada, sinopsis y reparto en TMDB">✨ TMDB</button>` : ''}
+            <button class="btn sm" data-act="moveItemsModal" data-id="${i.id}" title="Mover a otra categoría">📂 Mover</button>
             <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
             <button class="btn sm danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
           </span></td></tr>`).join('')}
@@ -747,7 +816,12 @@ async function ownerContent(el, q) {
         </div></div>`}
     </div>
 
-    <div class="card"><h3>Categorías <span class="badge">${cats.length}</span></h3>${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
+    <div class="card">
+      <div class="top" style="margin-bottom:10px">
+        <h3 style="margin:0;flex:1">Categorías <span class="badge">${cats.length}</span></h3>
+        <button class="btn sm primary shrink" data-act="newCategoryForm" data-type="${esc(defType)}">+ Nueva categoría</button>
+      </div>
+      ${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
       ${cats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}" data-cat-link="${c.id}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
         <td data-l="Orden"><input type="number" style="width:80px" value="${c.sort_order}" data-cat-order="${c.id}"></td>
         <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td>
@@ -755,20 +829,45 @@ async function ownerContent(el, q) {
           <button class="btn sm" data-act="openCategory" data-id="${c.id}">👁️ Ver</button>
           <button class="btn sm danger" data-act="deleteCategory" data-id="${c.id}" data-name="${esc(c.name)}" data-items="${c.items}" title="Eliminar categoría">🗑️ Eliminar</button>
         </span></td></tr>`).join('')}
-    </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Se crean solas al agregar un canal o importar una lista.</div>'}</div>
+    </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Creá una acá o se crean solas al importar una lista.</div>'}</div>
 
-    <form class="card" data-form="importM3U" data-live="importSrc">
+    <form class="card" data-form="importM3U" data-live="importM3U" data-cur-type="live">
       <h3>📥 Importar lista M3U</h3>
       <p class="small muted">Solo contenido propio, licenciado, canales FAST o con autorización. Las direcciones de los canales nunca llegan a las apps.</p>
       <label>Origen</label>${seg('src', [['file', 'Archivo'], ['url', 'URL'], ['text', 'Pegar texto']], 'file')}
       <div data-src="file"><label>Archivo .m3u / .m3u8</label><input type="file" name="file" accept=".m3u,.m3u8,audio/x-mpegurl,text/plain"></div>
       <div data-src="url" class="hidden"><label>URL de la lista</label><input name="m3uUrl" type="url" placeholder="https://..."></div>
       <div data-src="text" class="hidden"><label>Contenido</label><textarea name="m3uText" placeholder="#EXTM3U ..."></textarea></div>
-      <div class="row"><div><label>Si el canal no dice el tipo</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
+      <div class="row"><div><label>Sección (TV en vivo / Películas / Series)</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
         <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta lo que no venga)']], 'merge')}</div></div>
+      <label>Categoría destino</label>
+      <select name="importCat" id="importCatSel">${importCatOptionsHtml('live')}</select>
+      <div id="importNewCatWrap" class="hidden">
+        <label>Nombre de la categoría nueva</label>
+        <input name="categoryName" maxlength="120" placeholder="Ej: Deportes HD, Cine 24/7, Terror…">
+      </div>
+      <label class="check"><input type="checkbox" name="autoDetect"> Detectar tipo automáticamente por URL (puede mezclar TV, Películas y Series)</label>
       <button class="btn primary block" type="submit">Importar</button></form>`;
 
   $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
+  const syncBulk = () => {
+    const chks = $$('.item-chk', el);
+    const sel = chks.filter((x) => x.checked).length;
+    const bar = $('#bulkBar', el);
+    if (bar) bar.classList.toggle('hidden', sel === 0);
+    const cnt = $('#bulkCount', el);
+    if (cnt) cnt.textContent = String(sel);
+    const all = $('#selAllItems', el);
+    if (all) {
+      all.checked = chks.length > 0 && sel === chks.length;
+      all.indeterminate = sel > 0 && sel < chks.length;
+    }
+  };
+  $('#selAllItems', el)?.addEventListener('change', (e) => {
+    $$('.item-chk', el).forEach((c) => { c.checked = e.target.checked; });
+    syncBulk();
+  });
+  $$('.item-chk', el).forEach((c) => c.addEventListener('change', syncBulk));
   $('#contentCatFilter', el)?.addEventListener('change', (e) => {
     const cid = e.target.value;
     location.hash = buildHash('contenido', { c: cid, s: q.s || '' });
@@ -779,6 +878,15 @@ async function ownerContent(el, q) {
   $$('[data-cat-order]').forEach((inp) => inp.addEventListener('change', async () => {
     try { await PATCH(`/api/owner/catalog/categories/${inp.dataset.catOrder}`, { sortOrder: Number(inp.value) || 0 }); toast('Orden guardado ✔', 'ok'); } catch (err) { toast(err.message, 'bad'); }
   }));
+}
+
+function importCatOptionsHtml(type) {
+  const list = (window.__cats || []).filter((c) => c.type === type);
+  return [
+    ['__m3u__', 'Usar las categorías que trae la lista M3U'],
+    ...list.map((c) => [c.id, `Guardar todo en: ${c.name}`]),
+    ['__new__', '➕ Crear categoría nueva para toda la lista…'],
+  ].map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
 }
 
 function catOptionsHtml(type, selectedId) {
@@ -840,6 +948,12 @@ ACT.itemForm = (d) => {
       <div data-itype="movie" class="${it.type === 'movie' ? '' : 'hidden'}">
         <label>Año (opcional)</label><input name="year" maxlength="10" value="${esc(m.year ?? '')}" placeholder="Ej: 2025">
       </div>
+      <div data-itype="vod" class="${it.type === 'live' ? 'hidden' : ''}">
+        <label>Sinopsis / descripción (opcional — se completa sola con TMDB)</label>
+        <textarea name="overview" rows="3" maxlength="1200" placeholder="Se busca automáticamente en internet si configuraste TMDB…">${esc(m.overview || '')}</textarea>
+        <label>Reparto (opcional, separado por coma)</label>
+        <input name="cast" value="${esc(Array.isArray(m.cast) ? m.cast.join(', ') : (m.cast || ''))}" placeholder="Ej: Keanu Reeves, Laurence Fishburne, Carrie-Anne Moss">
+      </div>
       <div class="row" style="margin-top:6px">
         <label class="check"><input type="checkbox" name="featured" ${it.featured ? 'checked' : ''}> ★ Destacado en Inicio</label>
         <label class="check"><input type="checkbox" name="hidden" ${it.hidden ? 'checked' : ''}> En mantenimiento (oculto)</label>
@@ -865,7 +979,10 @@ LIVE.itemForm = (f) => {
   const d = formData(f);
   const placeholders = { live: 'Ej: ESPN HD', movie: 'Ej: Matrix', series: 'Ej: Mi Serie S01E01' };
   f.elements.title.placeholder = placeholders[d.type] || 'Nombre';
-  $$('[data-itype]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.itype !== d.type));
+  $$('[data-itype]', f).forEach((x) => {
+    const show = x.dataset.itype === 'vod' ? d.type !== 'live' : x.dataset.itype === d.type;
+    x.classList.toggle('hidden', !show);
+  });
   const sel = $('#itemCatSel', f);
   if (d.type !== f.dataset.curType) {
     f.dataset.curType = d.type;
@@ -895,12 +1012,12 @@ FORM.item = async (d) => {
     body.categoryName = d.categoryName;
   }
   if (d.type === 'series') {
-    body.metadata = {};
+    body.metadata = { overview: d.overview || '', cast: d.cast || '' };
     if (d.series) body.metadata.series = d.series;
     if (d.season) body.metadata.season = Number(d.season);
     if (d.episode) body.metadata.episode = Number(d.episode);
   } else if (d.type === 'movie') {
-    body.metadata = { year: d.year || null };
+    body.metadata = { year: d.year || '', overview: d.overview || '', cast: d.cast || '' };
   }
   const saved = d.id
     ? await PATCH(`/api/owner/catalog/items/${d.id}`, body)
@@ -973,9 +1090,104 @@ ACT.contentPage = (d) => {
   location.hash = buildHash('contenido', { ...p.q, p: Number(d.p) > 1 ? d.p : '' });
 };
 
-LIVE.importSrc = (f) => { const src = formData(f).src; $$('[data-src]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.src !== src)); };
+ACT.clearSelection = () => {
+  $$('.item-chk').forEach((c) => { c.checked = false; });
+  const all = $('#selAllItems');
+  if (all) { all.checked = false; all.indeterminate = false; }
+  $('#bulkBar')?.classList.add('hidden');
+  const cnt = $('#bulkCount');
+  if (cnt) cnt.textContent = '0';
+};
+
+ACT.newCategoryForm = (d) => {
+  const defType = ['live', 'movie', 'series'].includes(d.type) ? d.type : 'live';
+  openModal('Nueva categoría', `<form data-form="newCategory">
+    <label>Sección</label>${seg('type', [['live', '📺 TV en vivo'], ['movie', '🎬 Películas'], ['series', '🎞️ Series']], defType)}
+    <label>Nombre de la categoría</label>
+    <input name="name" required maxlength="120" placeholder="Ej: Deportes, Terror, Novelas…">
+    <label>Orden (opcional)</label>
+    <input name="sortOrder" type="number" placeholder="Automático">
+    <button class="btn primary block" type="submit">Crear categoría</button>
+  </form>`);
+};
+FORM.newCategory = async (d) => {
+  const body = { type: d.type, name: d.name };
+  if (d.sortOrder !== '' && d.sortOrder !== undefined) body.sortOrder = Number(d.sortOrder);
+  const created = await POST('/api/owner/catalog/categories', body);
+  closeModal();
+  toast(`Categoría "${created.name}" creada ✔`, 'ok');
+  render();
+};
+
+ACT.moveItemsModal = (d) => {
+  const ids = d.id ? [d.id] : $$('.item-chk').filter((c) => c.checked).map((c) => c.value);
+  if (!ids.length) { toast('Seleccioná al menos un canal', 'bad'); return; }
+  const cats = window.__cats || [];
+  const item = d.id ? (window.__items || []).find((x) => x.id === d.id) : null;
+  const defType = item?.type || 'live';
+  const opts = [
+    ...cats.map((c) => [c.id, `${c.name} · ${TYPES[c.type]} (${c.items})`]),
+    ['__new__', '➕ Crear categoría nueva…'],
+  ];
+  const defTarget = opts.length > 1 ? opts[0][0] : '__new__';
+  openModal(item ? `Mover: ${item.title}` : `Mover ${plural(ids.length, 'canal', 'canales')}`, `<form data-form="moveItems" data-live="moveItems">
+    <input type="hidden" name="itemIds" value="${esc(ids.join(','))}">
+    <p class="small muted">Se ${ids.length === 1 ? 'moverá 1 contenido' : `moverán ${ids.length} contenidos`} a la categoría elegida (su sección se ajusta automáticamente para mantener TV, Películas y Series separados).</p>
+    <label>Categoría destino</label>
+    ${select('target', opts, defTarget, 'id="moveCatSel"')}
+    <div id="moveNewCatWrap" class="${defTarget === '__new__' ? '' : 'hidden'}">
+      <label>Sección de la nueva categoría</label>${seg('type', [['live', '📺 TV en vivo'], ['movie', '🎬 Películas'], ['series', '🎞️ Series']], defType)}
+      <label>Nombre de la nueva categoría</label>
+      <input name="categoryName" maxlength="120" placeholder="Ej: Deportes, Cine de acción…">
+    </div>
+    <button class="btn primary block" type="submit">📂 Mover ${ids.length === 1 ? 'canal' : `${ids.length} canales`}</button>
+  </form>`);
+  LIVE.moveItems($('#modalBody form[data-form=moveItems]'));
+};
+LIVE.moveItems = (f) => {
+  const isNew = f.elements.target.value === '__new__';
+  $('#moveNewCatWrap', f)?.classList.toggle('hidden', !isNew);
+  f.elements.categoryName.required = isNew;
+};
+FORM.moveItems = async (d) => {
+  const itemIds = String(d.itemIds || '').split(',').filter(Boolean);
+  const body = { itemIds };
+  if (d.target === '__new__') {
+    if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
+    body.categoryName = d.categoryName;
+    body.type = d.type;
+  } else {
+    body.categoryId = d.target;
+  }
+  const r = await POST('/api/owner/catalog/items/move', body);
+  closeModal();
+  toast(`Listo ✔ Se movieron ${plural(r.moved, 'canal', 'canales')} a "${r.categoryName}"`, 'ok');
+  render();
+};
+
+LIVE.importM3U = (f) => {
+  const d = formData(f);
+  $$('[data-src]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.src !== d.src));
+  const sel = $('#importCatSel', f);
+  if (sel && d.defaultType !== f.dataset.curType) {
+    f.dataset.curType = d.defaultType;
+    sel.innerHTML = importCatOptionsHtml(d.defaultType);
+    sel.value = '__m3u__';
+  }
+  const isNew = sel?.value === '__new__';
+  $('#importNewCatWrap', f)?.classList.toggle('hidden', !isNew);
+  if (f.elements.categoryName) f.elements.categoryName.required = Boolean(isNew);
+};
 FORM.importM3U = async (d, f) => {
-  const body = { mode: d.mode, defaultType: d.defaultType };
+  const body = { mode: d.mode, defaultType: d.defaultType, strictType: !d.autoDetect };
+  if (d.importCat === '__new__') {
+    if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
+    body.categoryName = d.categoryName;
+    body.forceCategory = true;
+  } else if (d.importCat && d.importCat !== '__m3u__') {
+    body.categoryId = d.importCat;
+    body.forceCategory = true;
+  }
   if (d.src === 'file') {
     const file = f.elements.file.files[0];
     if (!file) throw new Error('Elegí un archivo');
@@ -1024,30 +1236,105 @@ FORM.appVersion = async (d) => {
   toast('Versión publicada ✔', 'ok'); render();
 };
 
+ACT.enrichItem = async (d) => {
+  toast('Buscando portada, sinopsis y reparto en TMDB…');
+  const r = await POST(`/api/owner/catalog/items/${d.id}/enrich`, { force: true });
+  if (!r.found) { toast('No se encontró coincidencia en TMDB para ese título', 'bad'); return; }
+  toast(`Actualizado ✔${r.tmdb?.year ? ` (${r.tmdb.year})` : ''}${r.tmdb?.cast?.length ? ` · ${r.tmdb.cast.length} actores` : ''}`, 'ok');
+  render();
+};
+
+ACT.enrichCatalogModal = () => openModal('✨ Portadas y sinopsis automáticas (TMDB)', `<form data-form="enrichCatalog">
+  <p class="small muted">Busca gratis en TMDB la portada, sinopsis en español, año, puntuación y reparto de tus películas o series.</p>
+  <label>Qué actualizar</label>${seg('type', [['movie', '🎬 Películas'], ['series', '🎞️ Series']], 'movie')}
+  <label>Cantidad máxima por tanda</label><input name="limit" type="number" min="1" max="100" value="40">
+  <label class="check"><input type="checkbox" name="force"> Reemplazar también las que ya tienen portada y sinopsis</label>
+  <div class="hint">Necesitás pegar tu clave gratuita de TMDB en <b>Ajustes</b> (se obtiene gratis en themoviedb.org).</div>
+  <button class="btn primary block" type="submit">✨ Buscar y actualizar ahora</button>
+</form>`);
+
+FORM.enrichCatalog = async (d) => {
+  toast('Actualizando desde TMDB… puede tardar unos segundos');
+  const r = await POST('/api/owner/catalog/enrich', { type: d.type, force: d.force, limit: Number(d.limit) || 40 });
+  closeModal();
+  toast(`Listo ✔ ${r.enriched} actualizados de ${r.checked}${r.notFound ? ` (${r.notFound} sin coincidencia)` : ''}`, 'ok');
+  render();
+};
+
 // ---------- Ajustes ----------
+const WA_VARS = ['{marca}', '{plan}', '{usuario}', '{clave}', '{pantallas}', '{vencimiento}', '{apk_url}', '{downloader_code}', '{activar_url}'];
 async function ownerSettings(el) {
   const s = S.settings = await GET('/api/owner/settings');
-  const c = s.credit_cost_by_screens || {};
+  const defTpl = s.default_whatsapp_template || '';
+  const curTpl = (s.whatsapp_template || '').trim() || defTpl;
   el.innerHTML = `<div class="top"><h2>Ajustes del negocio</h2></div>
-    <form class="card" data-form="settings" style="max-width:640px">
+    <form class="card" data-form="settings" style="max-width:720px">
       <label>Nombre de la marca (aparece en la ficha y en las apps)</label><input name="brand_name" required maxlength="60" value="${esc(s.brand_name)}">
       <div class="row"><div><label>Días por crédito</label><input name="days_per_credit" type="number" min="1" max="366" value="${s.days_per_credit}"></div>
         <div><label>Demos por día por revendedor</label><input name="default_daily_demo_limit" type="number" min="0" value="${s.default_daily_demo_limit}"></div></div>
-      <label>Créditos por mes según pantallas</label>
-      <div class="row"><div><label>1 pantalla</label><input name="c1" type="number" min="1" max="10" value="${c['1'] ?? 1}"></div><div><label>2 pantallas</label><input name="c2" type="number" min="1" max="10" value="${c['2'] ?? 1}"></div><div><label>3 pantallas</label><input name="c3" type="number" min="1" max="10" value="${c['3'] ?? 1}"></div></div>
+      <div class="hint">Pantallas simultáneas: hasta 3 pantallas por cliente incluidas sin recargo de créditos.</div>
       <div class="row"><div><label>Duraciones de demo (horas, separadas por coma)</label><input name="demo_hours_allowed" value="${esc((s.demo_hours_allowed || []).join(', '))}"></div>
         <div><label>Avisar saldo bajo desde (créditos)</label><input name="low_balance_threshold" type="number" min="0" value="${s.low_balance_threshold ?? 2}"></div></div>
-      <label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}">
-      <div class="row"><div><label>Código Downloader</label><input name="downloader_code" value="${esc(s.downloader_code || '')}"></div><div><label>Link de la Web App TV</label><input name="web_tv_url" value="${esc(s.web_tv_url || '')}"></div></div>
+      <div class="row"><div><label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}"></div>
+        <div><label>Código Downloader</label><input name="downloader_code" value="${esc(s.downloader_code || '')}"></div></div>
+      <label>Clave gratuita de TMDB (portadas, sinopsis y reparto automático de películas/series)</label>
+      <input name="tmdb_api_key" autocomplete="off" value="${esc(s.tmdb_api_key || '')}" placeholder="Pegá acá tu API Key o Token de lectura de themoviedb.org">
+      <div class="hint">100% gratis en themoviedb.org → Configuración → API. Al cargarla, las películas nuevas se completan solas.</div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+      <div class="top" style="margin-bottom:6px">
+        <h3 style="margin:0;flex:1">💬 Plantilla de Ficha WhatsApp</h3>
+        <button class="btn sm shrink" type="button" id="resetWaTpl">↺ Restaurar por defecto</button>
+      </div>
+      <p class="small muted" style="margin:0 0 8px">Este texto lo reciben todos los revendedores al crear un cliente o abrir su ficha WhatsApp. Tocá una variable para insertarla:</p>
+      <div class="chips" style="margin-bottom:8px">${WA_VARS.map((v) => `<button type="button" class="btn sm" data-ins-var="${esc(v)}">${esc(v)}</button>`).join('')}</div>
+      <textarea name="whatsapp_template" id="waTplInput" rows="10" maxlength="2000">${esc(curTpl)}</textarea>
+      <label>Vista previa</label>
+      <div class="ficha" id="waPreview"></div>
       <button class="btn primary block" type="submit">Guardar ajustes</button></form>`;
+
+  const form = $('form[data-form=settings]', el);
+  const ta = $('#waTplInput', form);
+  const prev = $('#waPreview', form);
+  const renderPrev = () => {
+    const brand = form.elements.brand_name.value.trim() || 'AstralTV';
+    const rawApk = form.elements.apk_download_url.value.trim();
+    const apk = !rawApk || /tumarca\.com/i.test(rawApk) ? `${location.origin}/apk/AstralTV.apk` : rawApk;
+    const dl = form.elements.downloader_code.value.trim();
+    const vars = {
+      marca: brand, plan: 'Suscripción mensual', usuario: 'juanperez', clave: 'Ab12Cd34',
+      pantallas: '2', vencimiento: '15/01/2027 20:00', apk_url: apk, downloader_code: dl,
+      activar_url: `${location.origin}/activar`,
+    };
+    const tpl = ta.value.trim() || defTpl;
+    const lines = [];
+    for (const ln of tpl.split(/\r?\n/)) {
+      if (ln.includes('{downloader_code}') && !dl) continue;
+      lines.push(ln.replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m)));
+    }
+    prev.textContent = lines.join('\n').trim();
+  };
+  ['input', 'change'].forEach((ev) => form.addEventListener(ev, renderPrev));
+  $$('[data-ins-var]', form).forEach((btn) => btn.addEventListener('click', () => {
+    const v = btn.dataset.insVar;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    ta.value = ta.value.slice(0, start) + v + ta.value.slice(end);
+    ta.focus();
+    ta.setSelectionRange(start + v.length, start + v.length);
+    renderPrev();
+  }));
+  $('#resetWaTpl', form)?.addEventListener('click', () => { ta.value = defTpl; renderPrev(); });
+  renderPrev();
 }
 FORM.settings = async (d) => {
   const hours = d.demo_hours_allowed.split(/[ ,;]+/).filter(Boolean).map(Number);
   if (!hours.length || hours.some((h) => !Number.isInteger(h) || h < 1 || h > 24)) throw new Error('Duraciones de demo: números enteros de 1 a 24, separados por coma');
   S.settings = await PUT('/api/owner/settings', {
     brand_name: d.brand_name, days_per_credit: Number(d.days_per_credit), default_daily_demo_limit: Number(d.default_daily_demo_limit),
-    credit_cost_by_screens: { 1: Number(d.c1), 2: Number(d.c2), 3: Number(d.c3) }, demo_hours_allowed: hours, low_balance_threshold: Number(d.low_balance_threshold),
-    apk_download_url: d.apk_download_url, downloader_code: d.downloader_code, web_tv_url: d.web_tv_url,
+    credit_cost_by_screens: { 1: 1, 2: 1, 3: 1 }, demo_hours_allowed: hours, low_balance_threshold: Number(d.low_balance_threshold),
+    apk_download_url: d.apk_download_url, downloader_code: d.downloader_code,
+    tmdb_api_key: d.tmdb_api_key || '',
+    whatsapp_template: d.whatsapp_template || '',
   });
   $('#brandName').textContent = S.settings.brand_name;
   toast('Ajustes guardados ✔', 'ok');

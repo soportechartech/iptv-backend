@@ -24,11 +24,25 @@ data class Item(
     val positionS: Int = 0,
     val durationS: Int = 0,
     val episode: Int? = null,
+    val overview: String? = null,
+    val cast: List<String> = emptyList(),
+    val year: String? = null,
+    val rating: String? = null,
+    val genres: List<String> = emptyList(),
 )
 
 data class Category(val id: String, val name: String, val items: List<Item>, val series: List<Series> = emptyList())
 data class Season(val season: Int, val episodes: List<Item>)
-data class Series(val title: String, val logo: String?, val seasons: List<Season>)
+data class Series(
+    val title: String,
+    val logo: String?,
+    val seasons: List<Season>,
+    val overview: String? = null,
+    val cast: List<String> = emptyList(),
+    val year: String? = null,
+    val rating: String? = null,
+    val genres: List<String> = emptyList(),
+)
 
 data class Me(
     val username: String,
@@ -46,6 +60,9 @@ data class Home(
     val continueWatching: List<Item>,
     val featured: List<Item>,
     val favorites: List<Item>,
+    val liveChannels: List<Item> = emptyList(),
+    val movies: List<Item> = emptyList(),
+    val series: List<Series> = emptyList(),
     val announcements: List<String>,
     val latestApp: AppVersion?,
 )
@@ -148,6 +165,9 @@ object Api {
             continueWatching = items(o.optJSONArray("continueWatching")),
             featured = items(o.optJSONArray("featured")),
             favorites = items(o.optJSONArray("favorites")),
+            liveChannels = items(o.optJSONArray("liveChannels")),
+            movies = items(o.optJSONArray("movies")),
+            series = seriesList(o.optJSONArray("series")),
             announcements = o.optJSONArray("announcements").objects().map { it.optString("message") }.filter { it.isNotBlank() },
             latestApp = o.optJSONObject("latestApp")?.let(::appVersion),
         )
@@ -160,19 +180,26 @@ object Api {
                 id = c.optString("id"),
                 name = c.optString("name"),
                 items = items(c.optJSONArray("items")),
-                series = c.optJSONArray("series").objects().map { s ->
-                    Series(
-                        title = s.optString("title"),
-                        logo = s.str("logo"),
-                        seasons = s.optJSONArray("seasons").objects().map { se ->
-                            Season(se.optInt("season", 1), se.optJSONArray("episodes").objects().map { e ->
-                                Item(e.getString("id"), "series", e.optString("title"), s.str("logo"), episode = if (e.isNull("episode")) null else e.optInt("episode"))
-                            })
-                        },
-                    )
-                },
+                series = seriesList(c.optJSONArray("series")),
             )
         }
+    }
+
+    private fun seriesList(arr: JSONArray?): List<Series> = arr.objects().map { s ->
+        Series(
+            title = s.optString("title"),
+            logo = s.str("logo"),
+            seasons = s.optJSONArray("seasons").objects().map { se ->
+                Season(se.optInt("season", 1), se.optJSONArray("episodes").objects().map { e ->
+                    Item(e.getString("id"), "series", e.optString("title"), s.str("logo"), episode = if (e.isNull("episode")) null else e.optInt("episode"))
+                })
+            },
+            overview = s.str("overview"),
+            cast = s.optJSONArray("cast").strings(),
+            year = s.str("year"),
+            rating = s.str("rating"),
+            genres = s.optJSONArray("genres").strings(),
+        )
     }
 
     suspend fun setFavorite(id: String, fav: Boolean) {
@@ -211,6 +238,7 @@ object Api {
     )
 
     private fun items(a: JSONArray?): List<Item> = a.objects().map { o ->
+        val m = o.optJSONObject("metadata")
         Item(
             id = o.getString("id"),
             type = o.optString("type", "live"),
@@ -218,11 +246,19 @@ object Api {
             logo = o.str("logo"),
             positionS = o.optInt("position_s"),
             durationS = o.optInt("duration_s"),
+            overview = m?.str("overview"),
+            cast = m?.optJSONArray("cast").strings(),
+            year = m?.str("year"),
+            rating = m?.str("rating"),
+            genres = m?.optJSONArray("genres").strings(),
         )
     }
 
     private fun JSONArray?.objects(): List<JSONObject> =
         if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+    private fun JSONArray?.strings(): List<String> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).ifBlank { null } }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifBlank { null }
 }

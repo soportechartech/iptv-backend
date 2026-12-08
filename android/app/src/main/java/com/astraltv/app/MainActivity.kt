@@ -86,7 +86,7 @@ private fun App(activity: ComponentActivity) {
             text = {
                 Column {
                     Text(v.notes?.takeIf { it.isNotBlank() } ?: "Hay una actualización de AstralTV disponible.")
-                    Updater.progress?.let { Text("\n$it", color = AstralColors.Accent2) }
+                    Updater.progress?.let { Text("\n$it", color = AstralColors.Accent) }
                 }
             },
             confirmButton = { TextButton({ Updater.install(activity, v) }) { Text("Actualizar") } },

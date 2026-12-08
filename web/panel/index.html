@@ -3,17 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f1218">
+  <meta name="theme-color" content="#000000">
   <meta name="robots" content="noindex">
   <title>AstralTV · Panel</title>
-  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="icon" href="logo.png" type="image/png">
+  <link rel="apple-touch-icon" href="logo.png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <section id="login" class="login hidden">
     <form data-form="login" autocomplete="on">
-      <h1 id="loginBrand">AstralTV</h1>
+      <div class="login-head"><h1 class="brand-row"><img class="brand-logo" src="logo.png" alt="AstralTV"><span id="loginBrand">AstralTV</span></h1><button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button></div>
       <p>Ingresá con tu usuario de administrador o revendedor.</p>
       <label for="lu">Usuario</label>
       <input id="lu" name="username" autocomplete="username" autocapitalize="none" required>
@@ -25,12 +26,15 @@
 
   <section id="app" class="app hidden">
     <aside class="side">
-      <div class="brand"><span id="brandName">AstralTV</span><small id="whoami"></small></div>
+      <div class="brand"><div class="brand-row"><img class="brand-logo" src="logo.png" alt="AstralTV"><span id="brandName">AstralTV</span></div><small id="whoami"></small></div>
       <nav class="nav" id="nav"></nav>
-      <div class="logout"><button class="btn sm" data-act="logout">Salir</button></div>
+      <div class="logout">
+        <button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button>
+        <button class="btn sm" data-act="logout">Salir</button>
+      </div>
     </aside>
     <main class="main">
-      <div class="mtop"><span id="mWho"></span><button class="btn sm" data-act="logout">Salir</button></div>
+      <div class="mtop"><span id="mWho"></span><span class="row-acts"><button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button><button class="btn sm" data-act="logout">Salir</button></span></div>
       <div id="view"></div>
     </main>
   </section>

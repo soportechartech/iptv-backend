@@ -51,15 +51,53 @@ export default async function clientRoutes(app) {
 
     priv.get('/api/home', async (req) => {
       await assertCanWatch(req.customer.id);
-      const [cont, featured, favs, ann, app] = await Promise.all([
-        q(`select i.id, i.type, i.title, i.logo_url as logo, p.position_s, p.duration_s, p.updated_at from watch_progress p join catalog_items i on i.id=p.item_id
-            where p.customer_id=$1 and not i.hidden and i.type<>'live' and (p.duration_s is null or p.position_s < p.duration_s * 0.95) order by p.updated_at desc limit 20`, [req.customer.id]),
-        q(`select id, type, title, logo_url as logo, metadata from catalog_items where featured and not hidden order by sort_order, updated_at desc limit 30`),
-        q(`select i.id, i.type, i.title, i.logo_url as logo from favorites f join catalog_items i on i.id=f.item_id where f.customer_id=$1 and not i.hidden order by f.created_at desc`, [req.customer.id]),
+      const [cont, featured, favs, liveRows, movieRows, seriesCats, ann, app] = await Promise.all([
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata, p.position_s, p.duration_s, p.updated_at
+             from watch_progress p join catalog_items i on i.id=p.item_id join catalog_categories c on c.id=i.category_id
+            where p.customer_id=$1 and not i.hidden and not c.hidden and i.type=c.type and i.type<>'live'
+              and (p.duration_s is null or p.position_s < p.duration_s * 0.95)
+            order by p.updated_at desc limit 20`, [req.customer.id]),
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata
+             from catalog_items i join catalog_categories c on c.id=i.category_id
+            where i.featured and not i.hidden and not c.hidden and i.type=c.type
+            order by i.sort_order, i.updated_at desc limit 30`),
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata
+             from favorites f join catalog_items i on i.id=f.item_id join catalog_categories c on c.id=i.category_id
+            where f.customer_id=$1 and not i.hidden and not c.hidden and i.type=c.type
+            order by f.created_at desc`, [req.customer.id]),
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata
+             from catalog_items i join catalog_categories c on c.id=i.category_id
+            where not i.hidden and not c.hidden and i.type='live' and c.type='live'
+            order by i.featured desc, c.sort_order, i.sort_order, i.title limit 25`),
+        q(`select i.id, i.type, i.title, i.logo_url as logo, i.metadata
+             from catalog_items i join catalog_categories c on c.id=i.category_id
+            where not i.hidden and not c.hidden and i.type='movie' and c.type='movie'
+            order by i.featured desc, c.sort_order, i.sort_order, i.title limit 25`),
+        clientCatalog('series'),
         q(`select id, message from announcements where active and starts_at <= now() and (ends_at is null or ends_at > now()) order by created_at desc`),
         q(`select version_code, version_name, apk_url, mandatory, notes from app_versions order by version_code desc limit 1`),
       ]);
-      return { continueWatching: cont.rows, featured: featured.rows, favorites: favs.rows, announcements: ann.rows, latestApp: app.rows[0] ?? null };
+      const seenSeries = new Set();
+      const series = [];
+      for (const cat of seriesCats) {
+        for (const s of cat.series ?? []) {
+          if (seenSeries.has(s.title)) continue;
+          seenSeries.add(s.title);
+          series.push(s);
+          if (series.length >= 25) break;
+        }
+        if (series.length >= 25) break;
+      }
+      return {
+        continueWatching: cont.rows,
+        featured: featured.rows,
+        favorites: favs.rows,
+        liveChannels: liveRows.rows,
+        movies: movieRows.rows,
+        series,
+        announcements: ann.rows,
+        latestApp: app.rows[0] ?? null,
+      };
     });
 
     priv.put('/api/favorites/:itemId', async (req) => { await q('insert into favorites (customer_id, item_id) values ($1,$2) on conflict do nothing', [req.customer.id, req.params.itemId]); return { favorite: true }; });

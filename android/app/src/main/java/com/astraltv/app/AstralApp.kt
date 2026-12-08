@@ -9,6 +9,7 @@ class AstralApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        Store.darkMode = Prefs.darkMode
         Device.detect(this)
     }
 
