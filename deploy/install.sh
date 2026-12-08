@@ -17,7 +17,13 @@ fi
 
 echo "==> Paquetes del sistema"
 apt-get update -q
-apt-get install -y -q postgresql redis-server nodejs npm openssl rsync curl ca-certificates cron
+apt-get install -y -q postgresql redis-server openssl rsync curl ca-certificates cron
+# Node: si ya hay Node >= 20 con npm (por ejemplo NodeSource), se usa ese; si no, el de Debian.
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]; then
+  echo "    Node $(node -v) ya instalado, se usa ese"
+else
+  apt-get install -y -q nodejs npm
+fi
 NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 [ "$NODE_MAJOR" -ge 20 ] || { echo "Se necesita Node.js 20 o superior"; exit 1; }
 
