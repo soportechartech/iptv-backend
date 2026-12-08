@@ -225,6 +225,38 @@ await step('Alta, edición y baja de canal individual (con validación de URL y 
   assert.ok(!JSON.stringify(catAfter.body).includes(`${P} Canal Editado`));
 });
 
+await step('Eliminar categoría (con sus canales) y vaciar canales en lote', async () => {
+  const c1 = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'live', title: `${P} CatBorrar 1`, sourceUrl: `https://origen.example.com/live/${P}/cb1.m3u8`, categoryName: `${P} CatBorrar` },
+  });
+  const c2 = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'live', title: `${P} CatBorrar 2`, sourceUrl: `https://origen.example.com/live/${P}/cb2.m3u8`, categoryId: c1.body.category_id },
+  });
+  assert.equal(c2.status, 200);
+  const byCat = await call('GET', `/api/owner/catalog/items?categoryId=${c1.body.category_id}`, { token: owner });
+  assert.equal(byCat.body.length, 2, 'debe listar los 2 canales de TV de la categoría');
+  const delCat = await call('DELETE', `/api/owner/catalog/categories/${c1.body.category_id}`, { token: owner });
+  assert.equal(delCat.status, 200, JSON.stringify(delCat.body));
+  assert.equal(delCat.body.deleted, true); assert.equal(delCat.body.deletedItems, 2);
+  assert.equal((await call('DELETE', `/api/owner/catalog/categories/${c1.body.category_id}`, { token: owner })).status, 404);
+  assert.equal((await call('GET', `/api/owner/catalog/items?categoryId=${c1.body.category_id}`, { token: owner })).body.length, 0);
+
+  const b1 = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: `${P} Bulk 1`, sourceUrl: `https://origen.example.com/vod/${P}/b1.mp4`, categoryName: `${P} BulkCat` },
+  });
+  const b2 = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: `${P} Bulk 2`, sourceUrl: `https://origen.example.com/vod/${P}/b2.mp4`, categoryId: b1.body.category_id },
+  });
+  assert.equal(b2.status, 200);
+  const clr = await call('DELETE', `/api/owner/catalog/items?categoryId=${b1.body.category_id}&includeCategories=true`, { token: owner });
+  assert.equal(clr.status, 200, JSON.stringify(clr.body));
+  assert.equal(clr.body.deletedItems, 2); assert.equal(clr.body.deletedCategories, 1);
+});
+
 await step('Revendedor suspendido con política "pausar toda su red" corta el servicio; al reactivar vuelve', async () => {
   await call('PATCH', `/api/owner/resellers/${resellerId}`, { token: owner, body: { status: 'paused', suspendPolicy: 'pause_network' } });
   const r = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });

@@ -37,7 +37,7 @@ async function sendFile(reply, rel, headers = SECURITY, root = ROOT) {
   try { data = await fs.readFile(full); } catch { return reply.code(404).send({ error: 'not_found', message: 'No encontrado' }); }
   const ext = path.extname(full);
   reply.headers(headers).header('content-type', TYPES[ext] ?? 'application/octet-stream')
-    .header('cache-control', ext === '.html' ? 'no-cache' : 'public, max-age=300');
+    .header('cache-control', ext === '.html' || rel.startsWith('panel/') ? 'no-cache' : 'public, max-age=300');
   return reply.send(data);
 }
 

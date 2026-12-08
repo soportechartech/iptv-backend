@@ -7,7 +7,7 @@ import { activatePairing } from '../services/pairing.js';
 import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
-import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem } from '../services/catalog.js';
+import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, deleteCatalogCategory, clearCatalogItems } from '../services/catalog.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
 const MANUAL_SOURCES = ['manual_transfer', 'manual_cash', 'manual_usdt', 'manual_adjust', 'bonus'];
@@ -158,6 +158,7 @@ export default async function ownerRoutes(app) {
     if (!r.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
     return r.rows[0];
   });
+  app.delete('/api/owner/catalog/categories/:id', async (req) => deleteCatalogCategory(req.params.id));
   app.get('/api/owner/catalog/items', async (req) => {
     const params = [`%${(req.query.search ?? '').toLowerCase()}%`];
     let where = 'lower(i.title) like $1';
@@ -166,13 +167,27 @@ export default async function ownerRoutes(app) {
       if (!['live', 'movie', 'series'].includes(req.query.type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
       params.push(req.query.type); where += ` and i.type=$${params.length}`;
     }
-    return (await q(
-      `select i.*, c.name as category_name
-         from catalog_items i left join catalog_categories c on c.id=i.category_id
-        where ${where} order by i.sort_order, i.title limit 500`, params)).rows;
+    const maxLimit = req.query.categoryId ? 2000 : 500;
+    const limit = Math.min(Math.max(Number(req.query.limit) || maxLimit, 1), 2000);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    params.push(limit, offset);
+    try {
+      return (await q(
+        `select i.*, c.name as category_name
+           from catalog_items i left join catalog_categories c on c.id=i.category_id
+          where ${where} order by i.sort_order, i.title limit $${params.length - 1} offset $${params.length}`, params)).rows;
+    } catch (err) {
+      if (err.code === '22P02') return [];
+      throw err;
+    }
   });
   app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
   app.patch('/api/owner/catalog/items/:id', async (req) => updateCatalogItem(req.params.id, req.body ?? {}));
+  app.delete('/api/owner/catalog/items', async (req) => {
+    const src = { ...(req.query ?? {}), ...(req.body ?? {}) };
+    const inc = src.includeCategories === true || src.includeCategories === 'true' || src.includeCategories === '1';
+    return clearCatalogItems({ type: src.type || null, categoryId: src.categoryId || null, includeCategories: inc });
+  });
   app.delete('/api/owner/catalog/items/:id', async (req) => deleteCatalogItem(req.params.id));
 
   // ---------- App y avisos ----------

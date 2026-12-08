@@ -190,7 +190,7 @@ async function render() {
   try { await VIEWS[S.role][view](el, q); } catch (err) { el.innerHTML = `<div class="card"><b>No se pudo cargar.</b><p class="muted">${esc(err.message)}</p><button class="btn" data-act="reload">Reintentar</button></div>`; }
 }
 ACT.reload = () => render();
-window.addEventListener('hashchange', () => { closeModal(); render(); });
+window.addEventListener('hashchange', () => { closeModal(); window.scrollTo(0, 0); render(); });
 
 async function boot() {
   if (!S.token) { logout(); return; }
@@ -677,6 +677,7 @@ FORM.pack = async (d) => {
 };
 
 // ---------- Contenido ----------
+const CONTENT_PAGE_SIZE = 50;
 async function ownerContent(el, q) {
   const itemParams = new URLSearchParams({
     ...(q.s ? { search: q.s } : {}),
@@ -693,14 +694,26 @@ async function ownerContent(el, q) {
   const activeType = activeCat ? '' : (q.t || '');
   const defType = activeCat?.type || q.t || 'live';
   const hasFilter = Boolean(q.c || q.s || q.t);
+  const totalCatalogItems = cats.reduce((a, c) => a + Number(c.items || 0), 0);
+  const hasAnything = totalCatalogItems > 0 || cats.length > 0 || items.length > 0;
+
+  const totalPages = Math.max(1, Math.ceil(items.length / CONTENT_PAGE_SIZE));
+  const page = Math.min(Math.max(Number(q.p) || 1, 1), totalPages);
+  const pageItems = items.slice((page - 1) * CONTENT_PAGE_SIZE, page * CONTENT_PAGE_SIZE);
 
   el.innerHTML = `<div class="top"><h2>Contenido</h2>
-      <button class="btn primary shrink" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button></div>
+      <div class="row-acts shrink">
+        <button class="btn primary" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button>
+        ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
+      </div></div>
 
-    <div class="card">
+    <div class="card" id="itemsCard">
       <div class="top" style="margin-bottom:10px">
-        <h3 style="margin:0;flex:1">${activeCat ? `📺 ${esc(activeCat.name)}` : '📺 Canales y contenidos'} <span class="badge">${items.length}</span></h3>
-        ${hasFilter ? '<button class="btn sm shrink" data-act="go" data-href="#/contenido">Ver todos</button>' : ''}
+        <h3 style="margin:0;flex:1">${activeCat ? `📺 ${esc(activeCat.name)} <span class="badge info">${TYPES[activeCat.type]}</span>` : '📺 Canales y contenidos'} <span class="badge">${items.length}</span></h3>
+        <div class="row-acts shrink">
+          ${activeCat ? `<button class="btn sm danger" data-act="deleteCategory" data-id="${activeCat.id}" data-name="${esc(activeCat.name)}" data-items="${activeCat.items}">🗑️ Eliminar categoría</button>` : ''}
+          ${hasFilter ? '<button class="btn sm" data-act="go" data-href="#/contenido">Ver todos</button>' : ''}
+        </div>
       </div>
       <div class="tabs">
         ${[['', 'Todos'], ['live', 'TV en vivo'], ['movie', 'Películas'], ['series', 'Series']].map(([k, l]) =>
@@ -708,12 +721,12 @@ async function ownerContent(el, q) {
       </div>
       <form class="row" data-form="itemSearch" style="margin-bottom:12px">
         <input name="s" placeholder="Buscar canal, película o serie" value="${esc(q.s || '')}">
-        <input type="hidden" name="c" value="${esc(q.c || '')}">
+        ${cats.length ? select('c', [['', 'Todas las categorías'], ...cats.map((c) => [c.id, `${c.name} · ${TYPES[c.type]} (${c.items})`])], q.c || '', 'id="contentCatFilter"') : '<input type="hidden" name="c" value="">'}
         <input type="hidden" name="t" value="${esc(activeType)}">
         <button class="btn shrink" type="submit">Buscar</button>
       </form>
-      ${items.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
-        ${items.map((i) => `<tr>
+      ${pageItems.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
+        ${pageItems.map((i) => `<tr>
           <td class="main-cell">${i.logo_url ? `<img class="item-logo" src="${esc(i.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}${esc(i.title)}${!activeCat && i.category_name ? ` <span class="muted small">· ${esc(i.category_name)}</span>` : ''}</td>
           <td data-l="Tipo">${TYPES[i.type]}</td>
           <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
@@ -722,16 +735,26 @@ async function ownerContent(el, q) {
             <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
             <button class="btn sm danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
           </span></td></tr>`).join('')}
-      </tbody></table></div>${items.length >= 500 ? '<p class="small muted" style="margin:10px 0 0">Mostrando los primeros 500 resultados. Usá el buscador o elegí una categoría.</p>' : ''}`
+      </tbody></table></div>
+      ${totalPages > 1 ? `<div class="actions" style="justify-content:space-between;align-items:center">
+        <button class="btn sm" data-act="contentPage" data-p="${page - 1}" ${page <= 1 ? 'disabled' : ''}>← Anterior</button>
+        <span class="small muted">Página ${page} de ${totalPages} (${items.length} canales)</span>
+        <button class="btn sm" data-act="contentPage" data-p="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>Siguiente →</button>
+      </div>` : ''}
+      ${items.length >= (q.c ? 2000 : 500) ? '<p class="small muted" style="margin:10px 0 0">Mostrando el tope de resultados. Usá el buscador o elegí una categoría.</p>' : ''}`
       : `<div class="empty">${hasFilter ? 'No hay canales para este filtro.' : 'Todavía no hay canales cargados.'}<div class="actions" style="justify-content:center">
           <button class="btn primary sm" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal${activeCat ? ' acá' : ''}</button>
         </div></div>`}
     </div>
 
-    <div class="card"><h3>Categorías</h3>${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th></tr></thead><tbody>
-      ${cats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
+    <div class="card"><h3>Categorías <span class="badge">${cats.length}</span></h3>${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
+      ${cats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}" data-cat-link="${c.id}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
         <td data-l="Orden"><input type="number" style="width:80px" value="${c.sort_order}" data-cat-order="${c.id}"></td>
-        <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td></tr>`).join('')}
+        <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td>
+        <td data-l="Acciones"><span class="row-acts">
+          <button class="btn sm" data-act="openCategory" data-id="${c.id}">👁️ Ver</button>
+          <button class="btn sm danger" data-act="deleteCategory" data-id="${c.id}" data-name="${esc(c.name)}" data-items="${c.items}" title="Eliminar categoría">🗑️ Eliminar</button>
+        </span></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Se crean solas al agregar un canal o importar una lista.</div>'}</div>
 
     <form class="card" data-form="importM3U" data-live="importSrc">
@@ -746,6 +769,13 @@ async function ownerContent(el, q) {
       <button class="btn primary block" type="submit">Importar</button></form>`;
 
   $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
+  $('#contentCatFilter', el)?.addEventListener('change', (e) => {
+    const cid = e.target.value;
+    location.hash = buildHash('contenido', { c: cid, s: q.s || '' });
+  });
+  $$('[data-cat-link]', el).forEach((a) => a.addEventListener('click', () => {
+    if (location.hash === a.getAttribute('href')) $('#itemsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
   $$('[data-cat-order]').forEach((inp) => inp.addEventListener('change', async () => {
     try { await PATCH(`/api/owner/catalog/categories/${inp.dataset.catOrder}`, { sortOrder: Number(inp.value) || 0 }); toast('Orden guardado ✔', 'ok'); } catch (err) { toast(err.message, 'bad'); }
   }));
@@ -888,6 +918,61 @@ ACT.deleteItem = async (d) => {
   render();
 };
 
+ACT.openCategory = (d) => {
+  const target = buildHash('contenido', { c: d.id });
+  if (location.hash === target) $('#itemsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  else location.hash = target;
+};
+
+ACT.deleteCategory = async (d) => {
+  const n = Number(d.items || 0);
+  const msg = n > 0
+    ? `¿Eliminar la categoría "${d.name}" y sus ${plural(n, 'canal', 'canales')} definitivamente?`
+    : `¿Eliminar la categoría vacía "${d.name}"?`;
+  if (!confirm(msg)) return;
+  const r = await DEL(`/api/owner/catalog/categories/${d.id}`);
+  toast(`Categoría eliminada ✔${r.deletedItems ? ` (${plural(r.deletedItems, 'canal borrado', 'canales borrados')})` : ''}`, 'ok');
+  const p = parseHash();
+  if (p.q.c === d.id) location.hash = '#/contenido'; else render();
+};
+
+ACT.clearCatalogModal = (d) => {
+  const cats = window.__cats || [];
+  const activeCat = d.cat ? cats.find((c) => c.id === d.cat) : null;
+  const totalItems = cats.reduce((a, c) => a + Number(c.items || 0), 0);
+  const scopes = [
+    ['all', `Todo el catálogo (${totalItems} canales · ${cats.length} categorías)`],
+    ['live', 'Solo TV en vivo'],
+    ['movie', 'Solo Películas'],
+    ['series', 'Solo Series'],
+    ...(activeCat ? [[`cat:${activeCat.id}`, `Solo la categoría "${activeCat.name}" (${activeCat.items})`]] : []),
+  ];
+  openModal('🗑️ Eliminar canales en lote', `<form data-form="clearCatalog">
+    <p class="small muted">Elegí qué querés borrar. Esta acción <b>no se puede deshacer</b> y también limpia favoritos y progreso de los clientes.</p>
+    <label>Qué eliminar</label>${select('scope', scopes, 'all')}
+    <label class="check"><input type="checkbox" name="includeCategories" checked> Eliminar también las categorías</label>
+    <button class="btn danger block" type="submit">🗑️ Sí, eliminar definitivamente</button>
+  </form>`);
+};
+
+FORM.clearCatalog = async (d) => {
+  const params = new URLSearchParams();
+  if (d.scope.startsWith('cat:')) params.set('categoryId', d.scope.slice(4));
+  else if (d.scope !== 'all') params.set('type', d.scope);
+  if (d.includeCategories) params.set('includeCategories', 'true');
+  const label = d.scope === 'all' ? 'TODOS los canales del catálogo' : d.scope.startsWith('cat:') ? 'todos los canales de esta categoría' : `todos los contenidos de tipo ${TYPES[d.scope]}`;
+  if (!confirm(`Confirmación final: ¿seguro que querés eliminar ${label}?`)) return;
+  const r = await DEL(`/api/owner/catalog/items?${params}`);
+  closeModal();
+  toast(`Listo ✔ Se eliminaron ${plural(r.deletedItems, 'canal', 'canales')}${r.deletedCategories ? ` y ${plural(r.deletedCategories, 'categoría', 'categorías')}` : ''}`, 'ok');
+  if (location.hash !== '#/contenido') location.hash = '#/contenido'; else render();
+};
+
+ACT.contentPage = (d) => {
+  const p = parseHash();
+  location.hash = buildHash('contenido', { ...p.q, p: Number(d.p) > 1 ? d.p : '' });
+};
+
 LIVE.importSrc = (f) => { const src = formData(f).src; $$('[data-src]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.src !== src)); };
 FORM.importM3U = async (d, f) => {
   const body = { mode: d.mode, defaultType: d.defaultType };
@@ -907,7 +992,7 @@ FORM.importM3U = async (d, f) => {
 ACT.toggleCat = async (d) => { await PATCH(`/api/owner/catalog/categories/${d.id}`, { hidden: d.hidden !== 'true' }); render(); };
 ACT.toggleItem = async (d) => { await PATCH(`/api/owner/catalog/items/${d.id}`, { [d.field]: d.val === 'true' }); render(); };
 ACT.contentType = (d) => { const p = parseHash(); location.hash = buildHash('contenido', { t: d.val || '', s: p.q.s || '' }); };
-FORM.itemSearch = (d) => { location.hash = buildHash('contenido', { s: d.s, c: d.c, t: d.t }); };
+FORM.itemSearch = (d) => { location.hash = buildHash('contenido', { s: d.s, c: d.c, t: d.c ? '' : d.t }); };
 
 // ---------- App y avisos ----------
 async function ownerApp(el) {

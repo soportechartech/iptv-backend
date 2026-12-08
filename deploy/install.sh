@@ -88,6 +88,8 @@ SQL
   echo "   .env creado (puerto 8090, URL pública https://astraltv.dpdns.org). Editá PUBLIC_BASE_URL, CORS_ORIGINS y Mercado Pago en $APP_DIR/.env"
 fi
 chown -R root:"$APP_USER" "$APP_DIR"
+mkdir -p "$APP_DIR/apk"
+chown -R "$APP_USER":"$APP_USER" "$APP_DIR/apk"
 chmod 640 "$APP_DIR/.env"
 runuser -u "$APP_USER" -- node --env-file="$APP_DIR/.env" scripts/migrate.js
 

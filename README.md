@@ -133,7 +133,7 @@ Todas las respuestas de error tienen la forma `{ "error": "<codigo>", "message":
 `GET/POST /api/owner/packs` · `PATCH /api/owner/packs/:id` (packs de Mercado Pago)
 `POST/GET /api/owner/customers` · `GET/PATCH /api/owner/customers/:id` · `POST .../renew` · `.../reset-password` · `.../release-screens`
 `GET/PUT /api/owner/settings`
-`POST /api/owner/catalog/import` `{m3uText | m3uUrl, mode: merge|replace, defaultType: live|movie|series}` · `GET/PATCH /api/owner/catalog/categories[/:id]` · `GET/POST/PATCH/DELETE /api/owner/catalog/items[/:id]` (alta/edición/baja individual, featured, hidden = mantenimiento, sortOrder)
+`POST /api/owner/catalog/import` `{m3uText | m3uUrl, mode: merge|replace, defaultType: live|movie|series}` · `GET/PATCH/DELETE /api/owner/catalog/categories[/:id]` · `GET/POST/PATCH/DELETE /api/owner/catalog/items[/:id]` (alta/edición/baja individual o en lote, featured, hidden = mantenimiento, sortOrder)
 `GET /api/owner/dashboard` · `GET /api/owner/customers/:id/whatsapp` · `POST /api/owner/pair` · `POST /api/{owner|reseller}/customers/:id/devices/:deviceId/revoke` (desvincular equipo)
 `GET/POST /api/owner/app-versions` (actualización OTA del APK) · `GET/POST/PATCH /api/owner/announcements` (avisos en pantalla)
 

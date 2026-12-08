@@ -267,6 +267,40 @@ export async function deleteCatalogItem(id) {
   return { deleted: true, id: r.rows[0].id, title: r.rows[0].title, categoryId: r.rows[0].category_id };
 }
 
+/** Elimina una categoría y todos los canales/contenidos que contiene. */
+export async function deleteCatalogCategory(id) {
+  return tx(async (c) => {
+    let cat;
+    try { cat = (await c.query('select id, name, type from catalog_categories where id=$1', [id])).rows[0]; }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría no encontrada'); throw err; }
+    if (!cat) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
+    const delItems = await c.query('delete from catalog_items where category_id=$1', [id]);
+    await c.query('delete from catalog_categories where id=$1', [id]);
+    return { deleted: true, id: cat.id, name: cat.name, type: cat.type, deletedItems: delItems.rowCount };
+  });
+}
+
+/** Elimina todos los canales/contenidos (opcionalmente filtrado por tipo o categoría, y opcionalmente también las categorías). */
+export async function clearCatalogItems({ type = null, categoryId = null, includeCategories = false } = {}) {
+  if (type && !VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+  return tx(async (c) => {
+    let delItems;
+    let delCats = { rowCount: 0 };
+    if (categoryId) {
+      try { delItems = await c.query('delete from catalog_items where category_id=$1', [categoryId]); }
+      catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría no encontrada'); throw err; }
+      if (includeCategories) delCats = await c.query('delete from catalog_categories where id=$1', [categoryId]);
+    } else if (type) {
+      delItems = await c.query('delete from catalog_items where type=$1', [type]);
+      if (includeCategories) delCats = await c.query('delete from catalog_categories where type=$1', [type]);
+    } else {
+      delItems = await c.query('delete from catalog_items');
+      if (includeCategories) delCats = await c.query('delete from catalog_categories');
+    }
+    return { deleted: true, deletedItems: delItems.rowCount, deletedCategories: delCats.rowCount };
+  });
+}
+
 // Catálogo para la app: SOLO nombres, logos y categorías. Nunca source_url.
 export async function clientCatalog(type) {
   if (type && !['live', 'movie', 'series'].includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');

@@ -78,6 +78,16 @@ with sync_playwright() as p:
     pg.wait_for_selector('td:has-text("Canal Música 4K")'); ok('Canal individual editado desde el panel')
     pg.click('button[data-act=deleteItem][data-title="Canal Música 4K"]'); wait_text(pg, '#toast', 'Canal eliminado')
     pg.wait_for_selector('text=No hay canales para este filtro.'); ok('Canal individual eliminado desde el panel')
+    # Ver canales de TV de una categoría con el botón "Ver" y eliminar categoría
+    pg.click('tr:has(a:has-text("Deportes")) button[data-act=openCategory]')
+    pg.wait_for_selector('td:has-text("Deportes FAST")'); ok('Categoría de TV "Deportes" muestra sus canales en Contenido')
+    pg.click('tr:has(a:has-text("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
+    assert pg.locator('td a:has-text("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
+    # Eliminar todos los canales y categorías desde el modal y verificar
+    pg.click('button[data-act=clearCatalogModal]'); pg.wait_for_selector('form[data-form=clearCatalog]')
+    pg.screenshot(path=f'{OUT}/owner-vaciar-catalogo.png')
+    pg.click('form[data-form=clearCatalog] button[type=submit]'); wait_text(pg, '#toast', 'Se eliminaron')
+    pg.wait_for_selector('text=Todavía no hay canales cargados.'); ok('Todos los canales y categorías eliminados al mismo tiempo')
     ctx.storage_state(path='/tmp/owner.json')
     # ---------- REVENDEDOR (celular) ----------
     m=br.new_context(viewport={'width':390,'height':844}, is_mobile=True, has_touch=True, locale='es-AR', timezone_id='America/Argentina/Buenos_Aires'); r=m.new_page(); hook(r)
