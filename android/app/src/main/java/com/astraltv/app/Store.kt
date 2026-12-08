@@ -1,0 +1,63 @@
+package com.astraltv.app
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Estado compartido de la app (cuenta, inicio, catálogos ya descargados, progreso, favoritos). */
+object Store {
+    var brand by mutableStateOf("AstralTV")
+    var me by mutableStateOf<Me?>(null)
+    var home by mutableStateOf<Home?>(null)
+    val catalogs = mutableStateMapOf<String, List<Category>>()
+    val favorites = mutableStateMapOf<String, Boolean>()
+    /** segundos vistos / duración, para "Seguir viendo" y la barra de progreso */
+    val progress = mutableStateMapOf<String, Pair<Int, Int>>()
+
+    fun clear() {
+        me = null; home = null
+        catalogs.clear(); favorites.clear(); progress.clear()
+    }
+
+    suspend fun loadHome() {
+        val h = Api.home()
+        home = h
+        favorites.clear()
+        h.favorites.forEach { favorites[it.id] = true }
+        h.continueWatching.forEach { progress[it.id] = it.positionS to it.durationS }
+    }
+
+    suspend fun catalog(type: String): List<Category> =
+        catalogs[type] ?: Api.catalog(type).also { catalogs[type] = it }
+
+    /** Busca la serie de un episodio (para armar la cola y pasar al capítulo siguiente). */
+    suspend fun seriesOf(episodeId: String): Series? =
+        catalog("series").asSequence().flatMap { it.series.asSequence() }
+            .firstOrNull { s -> s.seasons.any { se -> se.episodes.any { it.id == episodeId } } }
+}
+
+/** Cola de reproducción que se le pasa al reproductor. */
+object Playback {
+    var queue: List<Item> = emptyList()
+    var index = 0
+    var live = false
+    var startAtS = 0
+    var title: String? = null
+
+    fun start(ctx: Context, queue: List<Item>, index: Int, live: Boolean, startAtS: Int = 0, title: String? = null) {
+        if (queue.isEmpty()) return
+        this.queue = queue
+        this.index = index.coerceIn(0, queue.size - 1)
+        this.live = live
+        this.startAtS = startAtS
+        this.title = title
+        ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
+    }
+
+    fun episodesOf(s: Series): List<Item> = s.seasons.flatMap { se ->
+        se.episodes.map { e -> e.copy(title = "T${se.season}" + (e.episode?.let { " E$it" } ?: "") + " · " + e.title) }
+    }
+}

@@ -1,6 +1,6 @@
-# Backend central IPTV/OTT — Etapa 1
+# AstralTV — backend, panel, Web App TV y app Android
 
-Este es el backend del plan maestro: roles **Owner / Revendedor / Cliente**, **créditos con libro contable inalterable**, **demos de 1 h y 2 h** con cupo diario, **vinculación de TV por código de 6 dígitos**, **tope estricto de 1 a 3 pantallas** y **enlaces de reproducción temporales**. Está pensado para correr en una netbook con **Debian 13**.
+**AstralTV** es la marca del servicio. Este repo tiene el backend del plan maestro (etapas 1 a 4): roles **Owner / Revendedor / Cliente**, **créditos con libro contable inalterable**, **demos de 1 h y 2 h** con cupo diario, **vinculación de TV por código de 6 dígitos**, **tope estricto de 1 a 3 pantallas** y **enlaces de reproducción temporales**. Está pensado para correr en una netbook con **Debian 13**.
 
 > Usalo solo con contenido propio, licenciado, canales FAST o señales con autorización del titular (ver el encuadre legal del plan).
 
@@ -33,7 +33,7 @@ sudo systemctl restart iptv-backend
 ```
 
 Comandos útiles: `systemctl status iptv-backend`, `journalctl -u iptv-backend -f`, `sudo /usr/local/bin/iptv-backup`.
-Para actualizar: copiá la carpeta nueva y volvé a correr `sudo bash deploy/install.sh` (conserva `.env` y la base).
+Para actualizar: copiá la carpeta nueva (o `git pull` en tu copia del repo) y volvé a correr `sudo bash deploy/install.sh`. Conserva `.env`, la base y la carpeta `apk/`, instala dependencias nuevas, corre las migraciones y reinicia el servicio.
 
 ## Panel web (Etapa 2)
 
@@ -44,7 +44,58 @@ Lo sirve el mismo servidor, no hace falta instalar nada aparte:
 **Revendedor:** saldo y demos del día, alta de demo o cliente con costo en vivo, ficha lista para copiar o mandar por WhatsApp, "Activar mes completo", renovar, vincular TV con los 6 números, liberar pantallas, ver y desvincular equipos, nueva clave, comprar créditos con Mercado Pago, avisar transferencias y ver movimientos.
 **Owner:** inicio con métricas, transferencias para aprobar y vencimientos; revendedores (alta, carga o descuento de créditos con comprobante, pausar o bloquear, cupo de demos); todos los clientes; historial de créditos con filtros; packs de Mercado Pago; contenido (importar M3U, ocultar categorías, destacar, poner canales en mantenimiento); avisos en pantalla y versiones del APK; ajustes del negocio.
 
-Primer paso después de instalar: **Ajustes**. Poné tu marca, el link del APK y el de la Web App TV, porque van en la ficha de WhatsApp.
+Primer paso después de instalar: **Ajustes**. Revisá la marca (AstralTV) y, si usás otro dominio, el link del APK y el de la Web App TV, porque van en la ficha de WhatsApp. Si los dejás vacíos se usan los de la netbook.
+
+## Web App y modo Smart TV (Etapa 3)
+
+`https://chartech.jaglion-caiman.ts.net:8443/tv/`. Es una página web pensada para el control remoto (flechas + OK + Atrás) que anda en **Samsung (Tizen)**, **LG (webOS)**, navegadores de TV Box y también en la compu o el celular. Si un Smart TV entra a la raíz del dominio, lo manda solo a `/tv/`.
+
+- **Vinculación:** la tele muestra un código de 6 dígitos que se renueva solo. El cliente lo escribe en `/activar` desde el celular (o se lo pasa al revendedor, que lo carga en el panel) y la tele entra sola. También se puede ingresar con usuario y clave.
+- **Inicio:** avisos, seguir viendo, favoritos y destacados. **TV en vivo:** categorías y canales, zapping con ▲▼ / CH+ CH− / números. **Películas y Series:** grillas por categoría con búsqueda, ficha, temporadas y paso automático al capítulo siguiente. **Mi cuenta:** plan, pantallas y vencimiento.
+- **Reproductor:** usa el HLS nativo de la tele cuando existe y, si no, `hls.js` o `mpegts.js` (servidos por la propia netbook en `/tv/vendor/`). Selector de audio y subtítulos, latidos cada 30 s, guarda el progreso y libera la pantalla al salir.
+- Si se corta el servicio (vencido, pausado o tope de pantallas) muestra el motivo en pantalla.
+
+En **Ajustes** del panel, el campo "Web App TV" puede quedar vacío: la ficha de WhatsApp usa sola `PUBLIC_BASE_URL/tv`. Lo mismo con el link del APK (usa `PUBLIC_BASE_URL/apk/AstralTV.apk`).
+
+**Límites a tener en cuenta (Web App):**
+- La página es `https://`. Las fuentes `http://` **no se reproducen dentro del navegador** (contenido mixto); en esos casos usá la app Android, que sí las reproduce.
+- `hls.js` y `mpegts.js` leen el video con JavaScript: el servidor de origen tiene que permitir **CORS**. Las teles con HLS nativo no lo necesitan.
+- No hay guía de programación (EPG): el backend todavía no la guarda.
+
+## App Android y Android TV (Etapa 4)
+
+Carpeta `android/`: app nativa en **Kotlin + Jetpack Compose + ExoPlayer (Media3)**. Un solo APK para celular, tablet, **Android TV / Google TV, TV Box y Fire TV** (aparece en el inicio de la tele con su banner).
+
+- **Ingreso:** en la tele muestra el código de 6 dígitos (igual que la Web App); en el celular pide usuario y clave (también puede usar código).
+- **Navegación:** menú lateral con control remoto en TV y pantallas anchas; barra inferior en celular. Todo elemento elegido se marca con borde celeste.
+- **Reproductor ExoPlayer:** HLS, MPEG-TS y MP4/MKV; reproduce fuentes `http://` y sigue redirecciones https→http. En vivo: ▲▼, CH+ CH−, números o los botones ⏮ ⏭ cambian de canal. Películas: ◀▶ salta 10 s y retoma donde quedó. Series: al terminar cuenta 10 s y pasa al capítulo siguiente. Selector de audio y subtítulos, latidos, `/api/stop` al salir (también con el botón Home).
+- **Actualización OTA:** al abrir consulta `/api/app/latest`; si hay una versión mayor la ofrece, la descarga e instala (en Android 8+ pide permiso "instalar apps desconocidas" la primera vez). Si la versión está marcada como obligatoria no deja posponerla.
+
+### Cómo se compila (GitHub Actions)
+
+`android/ci/android-apk.yml` es el flujo de GitHub Actions. **Tiene que estar en `.github/workflows/android-apk.yml`** para funcionar (moverlo requiere un token con permiso `workflow` o hacerlo desde la web de GitHub). Una vez ahí:
+
+- Cada cambio en `android/` compila el APK y lo deja en **Actions → la ejecución → Artifacts** (`AstralTV-1.0.N`).
+- En `main`, además crea una **Release `apk-v1.0.N`** con el APK adjunto.
+- La versión es `1.0.N` y el código de versión es `N` (número de ejecución), así cada APK nuevo es "mayor" que el anterior.
+- La **firma** sale de los secretos del repo `ASTRAL_KEYSTORE_BASE64`, `ASTRAL_KEYSTORE_PASSWORD`, `ASTRAL_KEY_ALIAS` y `ASTRAL_KEY_PASSWORD`. **Guardá una copia de esa clave fuera de GitHub**: sin la misma firma, los clientes no pueden actualizar encima y tienen que desinstalar.
+- La URL del servidor queda dentro del APK. Para cambiarla, creá la variable del repo `ASTRAL_API_URL` (Settings → Secrets and variables → Actions → Variables).
+
+Compilar a mano (Android Studio o consola, JDK 17+ y Android SDK 35): `cd android && ./gradlew assembleDebug` (o `-PastralApiUrl=https://otro-dominio`).
+
+### Publicar una versión para los clientes
+
+El repo es privado, así que el APK se sirve desde la netbook: `https://chartech.jaglion-caiman.ts.net:8443/apk/AstralTV.apk` (va en la ficha de WhatsApp y sirve para la app **Downloader** de Fire TV).
+
+```bash
+cd /opt/iptv-backend
+# Opción A: bajar el APK de la última Release de GitHub (necesita GITHUB_TOKEN de solo lectura en .env)
+sudo -u iptv npm run publicar-apk -- --github --notas "Mejoras en el reproductor"
+# Opción B: un APK que ya copiaste a la netbook
+sudo -u iptv npm run publicar-apk -- /tmp/AstralTV-1.0.12.apk --obligatoria
+```
+
+El script lo copia a `apk/` (queda como `AstralTV.apk` y `AstralTV-1.0.N.apk`) y lo registra en "versiones del APK": las apps instaladas lo ofrecen solas al abrirse. También podés cargar la versión a mano en el panel Owner.
 
 ## Reglas de negocio (por defecto, editables en `PUT /api/owner/settings`)
 
@@ -113,6 +164,8 @@ Todas las respuestas de error tienen la forma `{ "error": "<codigo>", "message":
 | POST | `/api/heartbeat` `{itemId?, positionS?, durationS?}` | Cada 30 s; si devuelve `ok:false` la app corta y muestra `message` |
 | POST | `/api/stop` | Libera la pantalla al salir del reproductor |
 | GET | `/api/app/latest` | Público: última versión del APK |
+| GET | `/api/brand` | Público: nombre de la marca (pantalla de código) |
+| GET | `/apk/AstralTV.apk` | Público: descarga del APK publicado en la netbook |
 
 ### Internas para Sim (`X-Internal-Key: <INTERNAL_API_KEY>`)
 `POST /api/internal/mp/payment` · `POST /api/internal/mp/reconcile` · `GET /api/internal/summary` · `GET /api/internal/health`
@@ -131,7 +184,8 @@ OWNER_USER=dueno OWNER_PASS='...' BASE_URL=http://127.0.0.1:8090 npm run test:sm
 - Cada Play genera un ticket que se vuelve a validar en cada apertura (vencimiento, pantallas, suspensión).
 - **Límite:** con redirección, una vez que el reproductor abre el stream, la URL final del origen queda a la vista de quien inspeccione el tráfico. Para blindarla de verdad, el origen tiene que aceptar **URLs firmadas que caducan** (Bunny CDN, Cloudflare Stream, Flussonic, etc.). Firmalas en `resolveStreamUrl()` dentro de `src/services/catalog.js`.
 
-## Próximas etapas
-2. ✔ Panel web Owner + Revendedor (incluido en /panel/).
-3. Web App cliente / modo Smart TV (pantalla de código de 6 dígitos + navegación con flechas).
-4. APK Kotlin + ExoPlayer (mismos endpoints de cliente).
+## Etapas
+1. ✔ Backend central (créditos, demos, pantallas, vinculación, tickets).
+2. ✔ Panel web Owner + Revendedor (`/panel/`).
+3. ✔ Web App cliente / modo Smart TV (`/tv/`).
+4. ✔ App Android + Android TV (Kotlin + ExoPlayer, carpeta `android/`, compilada por GitHub Actions).

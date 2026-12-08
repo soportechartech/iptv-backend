@@ -1,8 +1,10 @@
 // Sirve el panel web (Owner + Revendedor), la página /activar y la Web App TV (/tv) desde la misma netbook.
 // Mismo origen que la API: no hace falta CORS ni otro servidor.
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { config } from '../config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web');
 const MODULES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../node_modules');
@@ -57,4 +59,21 @@ export default async function webRoutes(app) {
     return sendFile(reply, rel, TV_SECURITY, MODULES);
   });
   app.get('/tv/*', async (req, reply) => sendFile(reply, path.join('tv', req.params['*']), TV_SECURITY));
+
+  // Descarga del APK de AstralTV (celulares, TV Box, Fire TV con Downloader). Los archivos viven en APK_DIR.
+  app.get('/apk', async (req, reply) => reply.redirect('/apk/AstralTV.apk'));
+  app.get('/apk/:file', async (req, reply) => {
+    const name = String(req.params.file);
+    if (!/^[\w.-]+\.apk$/i.test(name)) return reply.code(404).send({ error: 'not_found', message: 'No encontrado' });
+    const full = path.join(path.resolve(config.apkDir), name);
+    let st;
+    try { st = await fs.stat(full); } catch { st = null; }
+    if (!st?.isFile()) return reply.code(404).send({ error: 'not_found', message: 'Todavía no hay una versión publicada' });
+    reply.headers(SECURITY)
+      .header('content-type', 'application/vnd.android.package-archive')
+      .header('content-length', st.size)
+      .header('content-disposition', `attachment; filename="${name}"`)
+      .header('cache-control', 'no-cache');
+    return reply.send(createReadStream(full));
+  });
 }

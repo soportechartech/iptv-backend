@@ -11,7 +11,8 @@
     "start": "node --env-file=.env src/server.js",
     "migrate": "node --env-file=.env scripts/migrate.js",
     "create-owner": "node --env-file=.env scripts/create-owner.js",
-    "test:smoke": "node --env-file=.env test/smoke.js"
+    "test:smoke": "node --env-file=.env test/smoke.js",
+    "publicar-apk": "node --env-file=.env scripts/publicar-apk.js"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",

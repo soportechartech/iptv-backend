@@ -21,6 +21,8 @@ export const config = {
   mpAccessToken: process.env.MP_ACCESS_TOKEN ?? '',
   mpNotificationUrl: process.env.MP_NOTIFICATION_URL ?? '',
   mpBackUrl: process.env.MP_BACK_URL ?? '',
+  // Carpeta de la netbook donde se guardan los .apk de AstralTV (se sirven en /apk/...)
+  apkDir: process.env.APK_DIR ?? `${process.cwd()}/apk`,
   timezone: 'America/Argentina/Buenos_Aires',
 };
 
