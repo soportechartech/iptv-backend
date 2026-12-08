@@ -136,6 +136,20 @@ export async function getPlayableItem(itemId) {
 }
 
 /**
+ * Formato del stream para que la app elija el reproductor (sin exponer la URL de origen).
+ * hls = .m3u8 · mpegts = .ts / Xtream live · mp4 = archivos (mp4, mkv, webm...) · unknown = probar HLS y luego nativo
+ */
+export function streamFormat(item) {
+  let path = '';
+  try { path = new URL(item.source_url).pathname.toLowerCase(); } catch { path = String(item.source_url ?? '').toLowerCase().split('?')[0]; }
+  if (path.endsWith('.m3u8') || path.endsWith('.m3u')) return 'hls';
+  if (path.endsWith('.ts') || path.endsWith('.mts')) return 'mpegts';
+  if (/\.(mp4|m4v|mkv|webm|mov|avi)$/.test(path)) return 'mp4';
+  if (item.type === 'live' && /\/live\//.test(path)) return 'mpegts';
+  return 'unknown';
+}
+
+/**
  * Punto único para resolver la URL real. Si usás una CDN con token (Bunny, Cloudflare Stream, etc.)
  * firmá acá la URL para que caduque junto con el ticket.
  */

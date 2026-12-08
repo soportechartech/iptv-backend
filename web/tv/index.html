@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070816">
+  <meta name="robots" content="noindex">
+  <title>AstralTV</title>
+  <link rel="icon" href="/tv/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/tv/tv.css">
+</head>
+<body>
+  <!-- Arranque -->
+  <section id="boot" class="screen boot">
+    <div class="logo-big"><img src="/tv/icon.svg" alt=""><span class="brand-name">AstralTV</span></div>
+    <div class="spinner"></div>
+  </section>
+
+  <!-- Vinculación por código de 6 dígitos -->
+  <section id="pair" class="screen pair hidden" data-zone="pair">
+    <div class="pair-side">
+      <div class="logo-big"><img src="/tv/icon.svg" alt=""><span class="brand-name">AstralTV</span></div>
+      <p class="lead">Activá esta TV sin escribir contraseñas</p>
+      <ol class="steps">
+        <li>En tu celular entrá a <b id="pairUrl">/activar</b></li>
+        <li>Escribí el código que ves acá con tu usuario y clave</li>
+        <li>O pasale los 6 números a tu vendedor por WhatsApp</li>
+      </ol>
+      <button class="btn f" id="toLogin" type="button">Ingresar con usuario y clave</button>
+    </div>
+    <div class="pair-code">
+      <div class="label">Código de activación</div>
+      <div class="code" id="pairCode">··· ···</div>
+      <div class="muted" id="pairHint">Generando código…</div>
+    </div>
+  </section>
+
+  <!-- Usuario y clave -->
+  <section id="login" class="screen login hidden" data-zone="login">
+    <form id="loginForm" class="login-box" autocomplete="on" novalidate>
+      <div class="logo-big small"><img src="/tv/icon.svg" alt=""><span class="brand-name">AstralTV</span></div>
+      <label for="lu">Usuario</label>
+      <input id="lu" class="f" name="username" type="text" autocapitalize="none" autocomplete="username" spellcheck="false">
+      <label for="lp">Clave</label>
+      <input id="lp" class="f" name="password" type="password" autocomplete="current-password">
+      <div class="err hidden" id="loginErr"></div>
+      <div class="row">
+        <button class="btn primary f" type="submit" id="loginBtn">Ingresar</button>
+        <button class="btn f" type="button" id="toPair">Usar código</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- App -->
+  <section id="main" class="screen main hidden">
+    <nav id="nav" class="nav" data-zone="nav" data-scroll="y"></nav>
+    <div id="content" class="content" data-zone="content" data-scroll="y"></div>
+  </section>
+
+  <!-- Reproductor -->
+  <section id="player" class="player hidden">
+    <video id="video" playsinline></video>
+    <div id="pSpinner" class="spinner center hidden"></div>
+    <div id="zap" class="zap hidden"><span id="zapNum"></span><span id="zapName"></span></div>
+    <div id="pMsg" class="pmsg hidden"></div>
+    <div id="osd" class="osd hidden" data-zone="osd">
+      <div class="osd-top"><div id="osdTitle" class="osd-title"></div><div id="osdSub" class="osd-sub"></div></div>
+      <div class="osd-bottom">
+        <div id="osdBar" class="bar"><div id="osdFill" class="fill"></div></div>
+        <div class="osd-row"><span id="osdTime" class="time"></span><div id="osdBtns" class="osd-btns"></div></div>
+      </div>
+    </div>
+    <div id="nextUp" class="nextup hidden" data-zone="next">
+      <div class="nx-label">Siguiente capítulo en <b id="nxCount">10</b></div>
+      <div id="nxTitle" class="nx-title"></div>
+      <div class="row"><button class="btn primary f" id="nxNow" type="button">Ver ahora</button><button class="btn f" id="nxCancel" type="button">Cancelar</button></div>
+    </div>
+  </section>
+
+  <!-- Diálogos y avisos -->
+  <div id="modal" class="modal hidden" data-zone="modal"><div class="modal-box"><h2 id="mTitle"></h2><div id="mText" class="m-text"></div><div id="mBody"></div><div id="mBtns" class="row wrap"></div></div></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/tv/vendor/hls.min.js"></script>
+  <script src="/tv/vendor/mpegts.js"></script>
+  <script src="/tv/tv.js"></script>
+</body>
+</html>
