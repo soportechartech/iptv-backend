@@ -430,5 +430,15 @@ await step('Fuerza bruta de códigos: bloqueo tras 20 intentos fallidos', async 
   assert.ok([429].includes(last.status), `status ${last.status}`);
 });
 
+await step('Etapa 5: Web App (/tv) deshabilitada temporalmente y redirige a descarga APK', async () => {
+  const tvPage = await call('GET', '/tv/');
+  assert.equal(tvPage.status, 200);
+  assert.ok(String(tvPage.body).includes('/apk/AstralTV.apk'), 'debe ofrecer descarga de APK');
+  assert.ok(!String(tvPage.body).includes('hls.min.js'), 'no debe cargar el reproductor web');
+  const rootTv = await call('GET', '/', { headers: { 'user-agent': 'SmartTV Tizen' }, redirect: 'manual' });
+  assert.equal(rootTv.status, 302);
+  assert.equal(rootTv.headers.get('location'), '/panel/');
+});
+
 console.log(`\n${passed} pruebas OK`);
 await pool.end();

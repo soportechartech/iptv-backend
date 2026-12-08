@@ -23,6 +23,8 @@ export const config = {
   mpBackUrl: process.env.MP_BACK_URL ?? '',
   // Carpeta de la netbook donde se guardan los .apk de AstralTV (se sirven en /apk/...)
   apkDir: process.env.APK_DIR ?? `${process.cwd()}/apk`,
+  // Web App (/tv) deshabilitada temporalmente para cuidar recursos del servidor (poner ENABLE_WEB_TV=true para reactivar)
+  enableWebTv: process.env.ENABLE_WEB_TV === 'true',
   timezone: 'America/Argentina/Buenos_Aires',
 };
 
