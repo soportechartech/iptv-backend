@@ -145,9 +145,9 @@ https://origen.example.com/live/${P}/2.m3u8
 https://origen.example.com/series/${P}/s1e2.mp4
 #EXTINF:-1 group-title="${P} Series" type="series",Mi Serie S01E01
 https://origen.example.com/series/${P}/s1e1.mp4`;
-  const r = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u } });
+  const r = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u, strictType: false } });
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.inserted, 4);
-  const again = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u } });
+  const again = await call('POST', '/api/owner/catalog/import', { token: owner, body: { m3uText: m3u, strictType: false } });
   assert.equal(again.body.updated, 4);
   items = (await call('GET', `/api/owner/catalog/items?search=${encodeURIComponent('canal')}`, { token: owner })).body.filter((i) => i.source_url.includes(P));
 });
@@ -289,6 +289,58 @@ await step('Eliminar categoría (con sus canales) y vaciar canales en lote', asy
   const clr = await call('DELETE', `/api/owner/catalog/items?categoryId=${b1.body.category_id}&includeCategories=true`, { token: owner });
   assert.equal(clr.status, 200, JSON.stringify(clr.body));
   assert.equal(clr.body.deletedItems, 2); assert.equal(clr.body.deletedCategories, 1);
+});
+
+await step('Etapa 2 y 6: crear categoría manual, importar M3U en categoría nueva sin mezclar TV/Películas y mover canales', async () => {
+  const newCat = await call('POST', '/api/owner/catalog/categories', { token: owner, body: { name: `${P} Destino TV`, type: 'live' } });
+  assert.equal(newCat.status, 200, JSON.stringify(newCat.body));
+  const dupCat = await call('POST', '/api/owner/catalog/categories', { token: owner, body: { name: `${P} Destino TV`, type: 'live' } });
+  assert.equal(dupCat.status, 409);
+
+  // Importar M3U con URL .mp4 y /movie/ como TV en vivo (strictType=true por defecto) en categoría nueva
+  const m3uLiveCine = `#EXTM3U
+#EXTINF:-1 group-title="Ignorado",Canal Cine 24/7
+https://origen.example.com/movie/${P}/canal_cine247.mp4
+#EXTINF:-1 group-title="Ignorado",Canal Serie 24/7
+https://origen.example.com/series/${P}/canal_serie247.m3u8`;
+  const imp = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: m3uLiveCine, defaultType: 'live', categoryName: `${P} Cine TV`, forceCategory: true },
+  });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body)); assert.equal(imp.body.inserted, 2);
+
+  // Verificar separación estricta: aparecen en live, NO en movie ni series
+  const liveCat = await call('GET', '/api/catalog?type=live', { token: tv });
+  const movieCat = await call('GET', '/api/catalog?type=movie', { token: tv });
+  const seriesCat = await call('GET', '/api/catalog?type=series', { token: tv });
+  assert.ok(JSON.stringify(liveCat.body).includes('Canal Cine 24/7'), 'Canal Cine 24/7 debe estar en TV en vivo');
+  assert.ok(JSON.stringify(liveCat.body).includes('Canal Serie 24/7'), 'Canal Serie 24/7 debe estar en TV en vivo');
+  assert.ok(!JSON.stringify(movieCat.body).includes('Canal Cine 24/7'), 'Canal TV con .mp4 NO debe mezclarse en Películas');
+  assert.ok(!JSON.stringify(seriesCat.body).includes('Canal Serie 24/7'), 'Canal TV con /series/ NO debe mezclarse en Series');
+
+  // Mover ambos canales en lote a la categoría creada manualmente
+  const imported = (await call('GET', `/api/owner/catalog/items?search=${encodeURIComponent('24/7')}`, { token: owner })).body.filter((i) => i.source_url.includes(P));
+  assert.equal(imported.length, 2);
+  const moved = await call('POST', '/api/owner/catalog/items/move', {
+    token: owner,
+    body: { itemIds: imported.map((i) => i.id), categoryId: newCat.body.id },
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.moved, 2);
+  assert.equal((await call('GET', `/api/owner/catalog/items?categoryId=${newCat.body.id}`, { token: owner })).body.length, 2);
+
+  // Mover 1 canal a una categoría nueva de Películas -> cambia tipo a movie automáticamente
+  const mvMovie = await call('POST', '/api/owner/catalog/items/move', {
+    token: owner,
+    body: { itemIds: [imported[0].id], categoryName: `${P} Pelis Movidas`, type: 'movie' },
+  });
+  assert.equal(mvMovie.status, 200, JSON.stringify(mvMovie.body));
+  assert.equal(mvMovie.body.type, 'movie');
+  const movieAfter = await call('GET', '/api/catalog?type=movie', { token: tv });
+  assert.ok(JSON.stringify(movieAfter.body).includes('Canal Cine 24/7'));
+  // Limpiar categorías de prueba
+  await call('DELETE', `/api/owner/catalog/categories/${newCat.body.id}`, { token: owner });
+  await call('DELETE', `/api/owner/catalog/categories/${mvMovie.body.categoryId}`, { token: owner });
 });
 
 await step('Revendedor suspendido con política "pausar toda su red" corta el servicio; al reactivar vuelve', async () => {

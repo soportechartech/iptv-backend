@@ -773,13 +773,22 @@ async function ownerContent(el, q) {
         <input type="hidden" name="t" value="${esc(activeType)}">
         <button class="btn shrink" type="submit">Buscar</button>
       </form>
-      ${pageItems.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
+      ${pageItems.length ? `<div id="bulkBar" class="bulk-bar hidden">
+        <span><b id="bulkCount">0</b> seleccionados</span>
+        <div class="row-acts">
+          <button class="btn sm primary" type="button" data-act="moveItemsModal">📂 Mover a categoría</button>
+          <button class="btn sm" type="button" data-act="clearSelection">Limpiar</button>
+        </div>
+      </div>
+      <div class="tablewrap"><table class="list resp"><thead><tr><th class="chk-col"><input type="checkbox" id="selAllItems" aria-label="Seleccionar todos"></th><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
         ${pageItems.map((i) => `<tr>
+          <td class="chk-col" data-l="Elegir"><input type="checkbox" class="item-chk" value="${i.id}" aria-label="Seleccionar ${esc(i.title)}"></td>
           <td class="main-cell">${i.logo_url ? `<img class="item-logo" src="${esc(i.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}${esc(i.title)}${!activeCat && i.category_name ? ` <span class="muted small">· ${esc(i.category_name)}</span>` : ''}</td>
           <td data-l="Tipo">${TYPES[i.type]}</td>
           <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
           <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
           <td data-l="Acciones"><span class="row-acts">
+            <button class="btn sm" data-act="moveItemsModal" data-id="${i.id}" title="Mover a otra categoría">📂 Mover</button>
             <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
             <button class="btn sm danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
           </span></td></tr>`).join('')}
@@ -795,7 +804,12 @@ async function ownerContent(el, q) {
         </div></div>`}
     </div>
 
-    <div class="card"><h3>Categorías <span class="badge">${cats.length}</span></h3>${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
+    <div class="card">
+      <div class="top" style="margin-bottom:10px">
+        <h3 style="margin:0;flex:1">Categorías <span class="badge">${cats.length}</span></h3>
+        <button class="btn sm primary shrink" data-act="newCategoryForm" data-type="${esc(defType)}">+ Nueva categoría</button>
+      </div>
+      ${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
       ${cats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}" data-cat-link="${c.id}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
         <td data-l="Orden"><input type="number" style="width:80px" value="${c.sort_order}" data-cat-order="${c.id}"></td>
         <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td>
@@ -803,20 +817,45 @@ async function ownerContent(el, q) {
           <button class="btn sm" data-act="openCategory" data-id="${c.id}">👁️ Ver</button>
           <button class="btn sm danger" data-act="deleteCategory" data-id="${c.id}" data-name="${esc(c.name)}" data-items="${c.items}" title="Eliminar categoría">🗑️ Eliminar</button>
         </span></td></tr>`).join('')}
-    </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Se crean solas al agregar un canal o importar una lista.</div>'}</div>
+    </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Creá una acá o se crean solas al importar una lista.</div>'}</div>
 
-    <form class="card" data-form="importM3U" data-live="importSrc">
+    <form class="card" data-form="importM3U" data-live="importM3U" data-cur-type="live">
       <h3>📥 Importar lista M3U</h3>
       <p class="small muted">Solo contenido propio, licenciado, canales FAST o con autorización. Las direcciones de los canales nunca llegan a las apps.</p>
       <label>Origen</label>${seg('src', [['file', 'Archivo'], ['url', 'URL'], ['text', 'Pegar texto']], 'file')}
       <div data-src="file"><label>Archivo .m3u / .m3u8</label><input type="file" name="file" accept=".m3u,.m3u8,audio/x-mpegurl,text/plain"></div>
       <div data-src="url" class="hidden"><label>URL de la lista</label><input name="m3uUrl" type="url" placeholder="https://..."></div>
       <div data-src="text" class="hidden"><label>Contenido</label><textarea name="m3uText" placeholder="#EXTM3U ..."></textarea></div>
-      <div class="row"><div><label>Si el canal no dice el tipo</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
+      <div class="row"><div><label>Sección (TV en vivo / Películas / Series)</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
         <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta lo que no venga)']], 'merge')}</div></div>
+      <label>Categoría destino</label>
+      <select name="importCat" id="importCatSel">${importCatOptionsHtml('live')}</select>
+      <div id="importNewCatWrap" class="hidden">
+        <label>Nombre de la categoría nueva</label>
+        <input name="categoryName" maxlength="120" placeholder="Ej: Deportes HD, Cine 24/7, Terror…">
+      </div>
+      <label class="check"><input type="checkbox" name="autoDetect"> Detectar tipo automáticamente por URL (puede mezclar TV, Películas y Series)</label>
       <button class="btn primary block" type="submit">Importar</button></form>`;
 
   $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
+  const syncBulk = () => {
+    const chks = $$('.item-chk', el);
+    const sel = chks.filter((x) => x.checked).length;
+    const bar = $('#bulkBar', el);
+    if (bar) bar.classList.toggle('hidden', sel === 0);
+    const cnt = $('#bulkCount', el);
+    if (cnt) cnt.textContent = String(sel);
+    const all = $('#selAllItems', el);
+    if (all) {
+      all.checked = chks.length > 0 && sel === chks.length;
+      all.indeterminate = sel > 0 && sel < chks.length;
+    }
+  };
+  $('#selAllItems', el)?.addEventListener('change', (e) => {
+    $$('.item-chk', el).forEach((c) => { c.checked = e.target.checked; });
+    syncBulk();
+  });
+  $$('.item-chk', el).forEach((c) => c.addEventListener('change', syncBulk));
   $('#contentCatFilter', el)?.addEventListener('change', (e) => {
     const cid = e.target.value;
     location.hash = buildHash('contenido', { c: cid, s: q.s || '' });
@@ -827,6 +866,15 @@ async function ownerContent(el, q) {
   $$('[data-cat-order]').forEach((inp) => inp.addEventListener('change', async () => {
     try { await PATCH(`/api/owner/catalog/categories/${inp.dataset.catOrder}`, { sortOrder: Number(inp.value) || 0 }); toast('Orden guardado ✔', 'ok'); } catch (err) { toast(err.message, 'bad'); }
   }));
+}
+
+function importCatOptionsHtml(type) {
+  const list = (window.__cats || []).filter((c) => c.type === type);
+  return [
+    ['__m3u__', 'Usar las categorías que trae la lista M3U'],
+    ...list.map((c) => [c.id, `Guardar todo en: ${c.name}`]),
+    ['__new__', '➕ Crear categoría nueva para toda la lista…'],
+  ].map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
 }
 
 function catOptionsHtml(type, selectedId) {
@@ -1021,9 +1069,104 @@ ACT.contentPage = (d) => {
   location.hash = buildHash('contenido', { ...p.q, p: Number(d.p) > 1 ? d.p : '' });
 };
 
-LIVE.importSrc = (f) => { const src = formData(f).src; $$('[data-src]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.src !== src)); };
+ACT.clearSelection = () => {
+  $$('.item-chk').forEach((c) => { c.checked = false; });
+  const all = $('#selAllItems');
+  if (all) { all.checked = false; all.indeterminate = false; }
+  $('#bulkBar')?.classList.add('hidden');
+  const cnt = $('#bulkCount');
+  if (cnt) cnt.textContent = '0';
+};
+
+ACT.newCategoryForm = (d) => {
+  const defType = ['live', 'movie', 'series'].includes(d.type) ? d.type : 'live';
+  openModal('Nueva categoría', `<form data-form="newCategory">
+    <label>Sección</label>${seg('type', [['live', '📺 TV en vivo'], ['movie', '🎬 Películas'], ['series', '🎞️ Series']], defType)}
+    <label>Nombre de la categoría</label>
+    <input name="name" required maxlength="120" placeholder="Ej: Deportes, Terror, Novelas…">
+    <label>Orden (opcional)</label>
+    <input name="sortOrder" type="number" placeholder="Automático">
+    <button class="btn primary block" type="submit">Crear categoría</button>
+  </form>`);
+};
+FORM.newCategory = async (d) => {
+  const body = { type: d.type, name: d.name };
+  if (d.sortOrder !== '' && d.sortOrder !== undefined) body.sortOrder = Number(d.sortOrder);
+  const created = await POST('/api/owner/catalog/categories', body);
+  closeModal();
+  toast(`Categoría "${created.name}" creada ✔`, 'ok');
+  render();
+};
+
+ACT.moveItemsModal = (d) => {
+  const ids = d.id ? [d.id] : $$('.item-chk').filter((c) => c.checked).map((c) => c.value);
+  if (!ids.length) { toast('Seleccioná al menos un canal', 'bad'); return; }
+  const cats = window.__cats || [];
+  const item = d.id ? (window.__items || []).find((x) => x.id === d.id) : null;
+  const defType = item?.type || 'live';
+  const opts = [
+    ...cats.map((c) => [c.id, `${c.name} · ${TYPES[c.type]} (${c.items})`]),
+    ['__new__', '➕ Crear categoría nueva…'],
+  ];
+  const defTarget = opts.length > 1 ? opts[0][0] : '__new__';
+  openModal(item ? `Mover: ${item.title}` : `Mover ${plural(ids.length, 'canal', 'canales')}`, `<form data-form="moveItems" data-live="moveItems">
+    <input type="hidden" name="itemIds" value="${esc(ids.join(','))}">
+    <p class="small muted">Se ${ids.length === 1 ? 'moverá 1 contenido' : `moverán ${ids.length} contenidos`} a la categoría elegida (su sección se ajusta automáticamente para mantener TV, Películas y Series separados).</p>
+    <label>Categoría destino</label>
+    ${select('target', opts, defTarget, 'id="moveCatSel"')}
+    <div id="moveNewCatWrap" class="${defTarget === '__new__' ? '' : 'hidden'}">
+      <label>Sección de la nueva categoría</label>${seg('type', [['live', '📺 TV en vivo'], ['movie', '🎬 Películas'], ['series', '🎞️ Series']], defType)}
+      <label>Nombre de la nueva categoría</label>
+      <input name="categoryName" maxlength="120" placeholder="Ej: Deportes, Cine de acción…">
+    </div>
+    <button class="btn primary block" type="submit">📂 Mover ${ids.length === 1 ? 'canal' : `${ids.length} canales`}</button>
+  </form>`);
+  LIVE.moveItems($('#modalBody form[data-form=moveItems]'));
+};
+LIVE.moveItems = (f) => {
+  const isNew = f.elements.target.value === '__new__';
+  $('#moveNewCatWrap', f)?.classList.toggle('hidden', !isNew);
+  f.elements.categoryName.required = isNew;
+};
+FORM.moveItems = async (d) => {
+  const itemIds = String(d.itemIds || '').split(',').filter(Boolean);
+  const body = { itemIds };
+  if (d.target === '__new__') {
+    if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
+    body.categoryName = d.categoryName;
+    body.type = d.type;
+  } else {
+    body.categoryId = d.target;
+  }
+  const r = await POST('/api/owner/catalog/items/move', body);
+  closeModal();
+  toast(`Listo ✔ Se movieron ${plural(r.moved, 'canal', 'canales')} a "${r.categoryName}"`, 'ok');
+  render();
+};
+
+LIVE.importM3U = (f) => {
+  const d = formData(f);
+  $$('[data-src]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.src !== d.src));
+  const sel = $('#importCatSel', f);
+  if (sel && d.defaultType !== f.dataset.curType) {
+    f.dataset.curType = d.defaultType;
+    sel.innerHTML = importCatOptionsHtml(d.defaultType);
+    sel.value = '__m3u__';
+  }
+  const isNew = sel?.value === '__new__';
+  $('#importNewCatWrap', f)?.classList.toggle('hidden', !isNew);
+  if (f.elements.categoryName) f.elements.categoryName.required = Boolean(isNew);
+};
 FORM.importM3U = async (d, f) => {
-  const body = { mode: d.mode, defaultType: d.defaultType };
+  const body = { mode: d.mode, defaultType: d.defaultType, strictType: !d.autoDetect };
+  if (d.importCat === '__new__') {
+    if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
+    body.categoryName = d.categoryName;
+    body.forceCategory = true;
+  } else if (d.importCat && d.importCat !== '__m3u__') {
+    body.categoryId = d.importCat;
+    body.forceCategory = true;
+  }
   if (d.src === 'file') {
     const file = f.elements.file.files[0];
     if (!file) throw new Error('Elegí un archivo');

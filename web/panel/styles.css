@@ -108,6 +108,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 .logo-prev img { height: 36px; max-width: 72px; object-fit: contain; border-radius: 4px; }
 .row-acts { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .list tr.cat-on td { background: rgba(61,139,253,.1); }
+.chk-col { width: 34px; text-align: center; }
+.bulk-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--accent); }
 
 /* Toast */
 #toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: var(--card2); border: 1px solid var(--line); padding: 12px 18px; border-radius: 10px; box-shadow: var(--shadow); z-index: 1000; max-width: 92vw; }

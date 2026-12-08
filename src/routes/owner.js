@@ -7,7 +7,7 @@ import { activatePairing } from '../services/pairing.js';
 import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
-import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, deleteCatalogCategory, clearCatalogItems } from '../services/catalog.js';
+import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems } from '../services/catalog.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
 const MANUAL_SOURCES = ['manual_transfer', 'manual_cash', 'manual_usdt', 'manual_adjust', 'bonus'];
@@ -152,6 +152,7 @@ export default async function ownerRoutes(app) {
   // ---------- Contenido central ----------
   app.post('/api/owner/catalog/import', { bodyLimit: 50 * 1024 * 1024 }, async (req) => importM3U(req.body ?? {}));
   app.get('/api/owner/catalog/categories', async () => (await q(`select c.*, count(i.id) as items from catalog_categories c left join catalog_items i on i.category_id=c.id group by c.id order by c.type, c.sort_order`)).rows);
+  app.post('/api/owner/catalog/categories', async (req) => createCatalogCategory(req.body ?? {}));
   app.patch('/api/owner/catalog/categories/:id', async (req) => {
     const b = req.body ?? {};
     const r = await q(`update catalog_categories set name=coalesce($1,name), sort_order=coalesce($2,sort_order), hidden=coalesce($3,hidden) where id=$4 returning *`, [b.name, b.sortOrder, b.hidden, req.params.id]);
@@ -182,6 +183,7 @@ export default async function ownerRoutes(app) {
     }
   });
   app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
+  app.post('/api/owner/catalog/items/move', async (req) => moveCatalogItems(req.body ?? {}));
   app.patch('/api/owner/catalog/items/:id', async (req) => updateCatalogItem(req.params.id, req.body ?? {}));
   app.delete('/api/owner/catalog/items', async (req) => {
     const src = { ...(req.query ?? {}), ...(req.body ?? {}) };

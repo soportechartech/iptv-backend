@@ -41,8 +41,13 @@ function seriesInfo(title) {
  * Importa una lista (texto M3U o URL) y actualiza el catálogo central.
  *  mode 'merge'  : agrega nuevos y actualiza existentes (por URL de origen)
  *  mode 'replace': además OCULTA lo que ya no está en la lista (no borra progreso ni favoritos)
+ *  strictType    : si true (por defecto), respeta estrictamente defaultType sin mezclar TV/Películas/Series
+ *  categoryId / categoryName + forceCategory: permite asignar o crear categoría al importar
  */
-export async function importM3U({ m3uText, m3uUrl, mode = 'merge', defaultType = 'live' }) {
+export async function importM3U({
+  m3uText, m3uUrl, mode = 'merge', defaultType = 'live',
+  strictType = true, categoryId = null, categoryName = null, forceCategory = false,
+}) {
   if (!['merge', 'replace'].includes(mode)) throw new HttpError(400, 'invalid_mode', "mode: 'merge' o 'replace'");
   if (!['live', 'movie', 'series'].includes(defaultType)) throw new HttpError(400, 'invalid_type', 'defaultType: live, movie o series');
   let text = m3uText;
@@ -55,18 +60,37 @@ export async function importM3U({ m3uText, m3uUrl, mode = 'merge', defaultType =
   if (!entries.length) throw new HttpError(400, 'empty_m3u', 'La lista no tiene canales válidos');
 
   return tx(async (c) => {
+    let fixedCat = null;
+    if (categoryId) {
+      let cr;
+      try { cr = await c.query('select id, name, type from catalog_categories where id=$1', [categoryId]); }
+      catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría no encontrada'); throw err; }
+      if (!cr.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
+      fixedCat = cr.rows[0];
+    }
+    const fallbackCatName = String(categoryName ?? '').trim().slice(0, 120) || null;
     const catIds = new Map();
     let inserted = 0, updated = 0;
     const seen = [];
     for (const [i, e] of entries.entries()) {
-      const type = guessType(e, defaultType);
-      const catName = (e.attrs['group-title'] || 'General').slice(0, 120);
-      const ck = `${type}|${catName}`;
-      if (!catIds.has(ck)) {
-        const r = await c.query(
-          `insert into catalog_categories (name, type, sort_order) values ($1,$2,(select coalesce(max(sort_order),0)+1 from catalog_categories))
-           on conflict (name, type) do update set name=excluded.name returning id`, [catName, type]);
-        catIds.set(ck, r.rows[0].id);
+      const type = fixedCat && forceCategory ? fixedCat.type : (strictType ? defaultType : guessType(e, defaultType));
+      let cid;
+      if (fixedCat && (forceCategory || !e.attrs['group-title'])) {
+        if (fixedCat.type === type) {
+          cid = fixedCat.id;
+          catIds.set(`${type}|${fixedCat.name}`, fixedCat.id);
+        }
+      }
+      if (!cid) {
+        const catName = (forceCategory && fallbackCatName ? fallbackCatName : (e.attrs['group-title'] || fallbackCatName || 'General')).slice(0, 120);
+        const ck = `${type}|${catName}`;
+        if (!catIds.has(ck)) {
+          const r = await c.query(
+            `insert into catalog_categories (name, type, sort_order) values ($1,$2,(select coalesce(max(sort_order),0)+1 from catalog_categories))
+             on conflict (name, type) do update set name=excluded.name returning id`, [catName, type]);
+          catIds.set(ck, r.rows[0].id);
+        }
+        cid = catIds.get(ck);
       }
       const meta = type === 'series' ? (seriesInfo(e.title) ?? {}) : {};
       const r = await c.query(
@@ -76,7 +100,7 @@ export async function importM3U({ m3uText, m3uUrl, mode = 'merge', defaultType =
              logo_url=coalesce(excluded.logo_url, catalog_items.logo_url), tvg_id=excluded.tvg_id,
              metadata=catalog_items.metadata || excluded.metadata, updated_at=now()
          returning (xmax = 0) as inserted, id`,
-        [catIds.get(ck), type, e.title.slice(0, 300), e.attrs['tvg-logo'] || null, e.url, e.attrs['tvg-id'] || null, i, JSON.stringify(meta)]);
+        [cid, type, e.title.slice(0, 300), e.attrs['tvg-logo'] || null, e.url, e.attrs['tvg-id'] || null, i, JSON.stringify(meta)]);
       if (r.rows[0].inserted) inserted++; else updated++;
       seen.push(r.rows[0].id);
     }
@@ -301,12 +325,89 @@ export async function clearCatalogItems({ type = null, categoryId = null, includ
   });
 }
 
+/** Crea una categoría manualmente (TV en vivo, Películas o Series). */
+export async function createCatalogCategory(body = {}) {
+  const type = body.type ?? 'live';
+  if (!VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+  const name = String(body.name ?? '').trim().slice(0, 120);
+  if (!name) throw new HttpError(400, 'name_required', 'Ingresá el nombre de la categoría');
+  let sortOrder = null;
+  if (body.sortOrder !== undefined && body.sortOrder !== null && body.sortOrder !== '') {
+    const n = Number(body.sortOrder);
+    if (!Number.isInteger(n)) throw new HttpError(400, 'invalid_sort_order', 'El orden debe ser un número entero');
+    sortOrder = n;
+  }
+  const hidden = Boolean(body.hidden);
+  try {
+    const r = await q(
+      `insert into catalog_categories (name, type, sort_order, hidden)
+       values ($1, $2, coalesce($3, (select coalesce(max(sort_order),0)+1 from catalog_categories)), $4)
+       returning *`,
+      [name, type, sortOrder, hidden]);
+    return { ...r.rows[0], items: 0 };
+  } catch (err) {
+    if (err.code === '23505') throw new HttpError(409, 'category_exists', `Ya existe la categoría "${name}" en esa sección`);
+    throw err;
+  }
+}
+
+/** Mueve uno o varios canales/contenidos a otra categoría (existente o nueva), actualizando su tipo para mantener separación estricta. */
+export async function moveCatalogItems(body = {}) {
+  const ids = Array.isArray(body.itemIds) ? [...new Set(body.itemIds.map((x) => String(x ?? '').trim()).filter(Boolean))] : [];
+  if (!ids.length) throw new HttpError(400, 'items_required', 'Elegí al menos un canal para mover');
+  if (ids.length > 2000) throw new HttpError(400, 'too_many_items', 'Máximo 2000 canales por operación');
+
+  return tx(async (c) => {
+    let target;
+    if (body.categoryId) {
+      let r;
+      try { r = await c.query('select id, name, type from catalog_categories where id=$1', [body.categoryId]); }
+      catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría destino no encontrada'); throw err; }
+      if (!r.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría destino no encontrada');
+      target = r.rows[0];
+    } else {
+      const type = body.type ?? 'live';
+      if (!VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+      const name = String(body.categoryName ?? '').trim().slice(0, 120);
+      if (!name) throw new HttpError(400, 'name_required', 'Elegí una categoría destino o escribí un nombre nuevo');
+      const r = await c.query(
+        `insert into catalog_categories (name, type, sort_order)
+         values ($1,$2,(select coalesce(max(sort_order),0)+1 from catalog_categories))
+         on conflict (name, type) do update set name=excluded.name returning id, name, type`,
+        [name, type]);
+      target = r.rows[0];
+    }
+
+    let moved;
+    try {
+      moved = await c.query(
+        `update catalog_items set category_id=$1, type=$2, updated_at=now()
+          where id = any($3::uuid[]) returning id, title, metadata`,
+        [target.id, target.type, ids]);
+    } catch (err) {
+      if (err.code === '22P02') throw new HttpError(400, 'invalid_id', 'Algún identificador de canal es inválido');
+      throw err;
+    }
+
+    if (target.type === 'series') {
+      for (const row of moved.rows) {
+        if (!row.metadata?.series) {
+          const info = seriesInfo(row.title);
+          if (info) await c.query('update catalog_items set metadata = metadata || $1::jsonb where id=$2', [JSON.stringify(info), row.id]);
+        }
+      }
+    }
+    return { moved: moved.rowCount, categoryId: target.id, categoryName: target.name, type: target.type };
+  });
+}
+
 // Catálogo para la app: SOLO nombres, logos y categorías. Nunca source_url.
+// Separación estricta: i.type = c.type para que TV, Películas y Series nunca se mezclen.
 export async function clientCatalog(type) {
   if (type && !['live', 'movie', 'series'].includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
   const params = [];
-  let where = 'not c.hidden and not i.hidden';
-  if (type) { params.push(type); where += ` and i.type=$1`; }
+  let where = 'not c.hidden and not i.hidden and i.type = c.type';
+  if (type) { params.push(type); where += ` and i.type=$1 and c.type=$1`; }
   const r = await q(
     `select c.id as category_id, c.name as category, c.type as category_type, c.sort_order as cat_order,
             i.id, i.type, i.title, i.logo_url, i.tvg_id, i.featured, i.metadata
