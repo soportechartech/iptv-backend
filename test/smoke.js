@@ -503,5 +503,73 @@ await step('Etapa 12: enriquecimiento automático TMDB (portada, sinopsis, año,
   await call('DELETE', `/api/owner/catalog/categories/${mov.body.category_id}`, { token: owner });
 });
 
+await step('Verificación y omisión de duplicados (M3U + alta individual) y mover todos por filtro', async () => {
+  // Cargar 1 película y 1 capítulo de serie
+  const m1 = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: 'Matrix (1999)', sourceUrl: `https://origen.example.com/vod/${P}/dup_m1.mp4`, categoryName: `${P} DupPelis` },
+  });
+  assert.equal(m1.status, 200);
+  const s1 = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'series', title: 'Dark S01E01', sourceUrl: `https://origen.example.com/series/${P}/dark1.mp4`, categoryName: `${P} DupSeries` },
+  });
+  assert.equal(s1.status, 200);
+
+  // Endpoint check-duplicate reconoce variante "Matrix 1080p LAT" como duplicado, pero NO "Matrix Reloaded"
+  const chkDup = await call('GET', `/api/owner/catalog/check-duplicate?type=movie&title=${encodeURIComponent('Matrix 1080p LAT')}`, { token: owner });
+  assert.equal(chkDup.status, 200); assert.equal(chkDup.body.exists, true);
+  const chkNew = await call('GET', `/api/owner/catalog/check-duplicate?type=movie&title=${encodeURIComponent('Matrix Reloaded')}`, { token: owner });
+  assert.equal(chkNew.status, 200); assert.equal(chkNew.body.exists, false);
+
+  // Alta individual con skipDuplicates=true omite en vez de duplicar
+  const skippedSingle = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'movie', title: 'Matrix 1080p LAT', sourceUrl: `https://origen.example.com/vod/${P}/dup_m1_otra_url.mp4`, categoryId: m1.body.category_id, skipDuplicates: true },
+  });
+  assert.equal(skippedSingle.status, 200); assert.equal(skippedSingle.body.skipped, true);
+
+  // Import M3U con skipDuplicates=true: omite Matrix repetida y Dark S01E01 repetido, inserta Dark S01E02 y película nueva (y omite duplicado interno del mismo M3U)
+  const m3uDupPelis = `#EXTM3U
+#EXTINF:-1,Matrix (1999) 4K DUAL
+https://origen.example.com/vod/${P}/matrix_dup_a.mp4
+#EXTINF:-1,Interestelar (2014)
+https://origen.example.com/vod/${P}/inter1.mp4
+#EXTINF:-1,Interestelar 1080p LAT
+https://origen.example.com/vod/${P}/inter2.mp4`;
+  const impPelis = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: m3uDupPelis, defaultType: 'movie', categoryId: m1.body.category_id, forceCategory: true, skipDuplicates: true },
+  });
+  assert.equal(impPelis.status, 200, JSON.stringify(impPelis.body));
+  assert.equal(impPelis.body.inserted, 1, 'solo Interestelar debe insertarse');
+  assert.equal(impPelis.body.skipped, 2, 'Matrix + duplicado interno de Interestelar deben omitirse');
+
+  const m3uDupSeries = `#EXTM3U
+#EXTINF:-1,Dark S01E01 1080p
+https://origen.example.com/series/${P}/dark1_otro.mp4
+#EXTINF:-1,Dark S01E02
+https://origen.example.com/series/${P}/dark2.mp4`;
+  const impSeries = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: m3uDupSeries, defaultType: 'series', categoryId: s1.body.category_id, forceCategory: true, skipDuplicates: true },
+  });
+  assert.equal(impSeries.status, 200, JSON.stringify(impSeries.body));
+  assert.equal(impSeries.body.inserted, 1); assert.equal(impSeries.body.skipped, 1);
+
+  // Mover TODOS por filtro (categoría entera) a nueva categoría
+  const mvFilter = await call('POST', '/api/owner/catalog/items/move', {
+    token: owner,
+    body: { filter: { categoryId: m1.body.category_id }, categoryName: `${P} Pelis Movidas Filtro`, type: 'movie' },
+  });
+  assert.equal(mvFilter.status, 200, JSON.stringify(mvFilter.body));
+  assert.equal(mvFilter.body.moved, 2);
+
+  // Limpiar categorías de prueba
+  await call('DELETE', `/api/owner/catalog/categories/${m1.body.category_id}`, { token: owner });
+  await call('DELETE', `/api/owner/catalog/categories/${mvFilter.body.categoryId}`, { token: owner });
+  await call('DELETE', `/api/owner/catalog/categories/${s1.body.category_id}`, { token: owner });
+});
+
 console.log(`\n${passed} pruebas OK`);
 await pool.end();

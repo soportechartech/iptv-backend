@@ -1,6 +1,6 @@
 import { q, tx } from '../db.js';
 import { HttpError } from '../errors.js';
-import { scheduleAutoEnrich, scheduleAutoEnrichBatch } from './tmdb.js';
+import { cleanTitleForSearch, scheduleAutoEnrich, scheduleAutoEnrichBatch } from './tmdb.js';
 
 // Parser M3U/M3U8 extendido: #EXTINF:-1 tvg-id="" tvg-logo="" group-title="",Nombre
 export function parseM3U(text) {
@@ -38,16 +38,109 @@ function seriesInfo(title) {
   return m ? { series: m[1].trim(), season: Number(m[2]), episode: Number(m[3]) } : null;
 }
 
+function normText(s) {
+  return String(s ?? '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function itemSig(type, title, meta = null) {
+  const rawKey = `${type}|raw|${normText(title)}`;
+  if (type === 'series') {
+    const auto = seriesInfo(title) ?? {};
+    const sName = normText(meta?.series || auto.series || cleanTitleForSearch(title).query || title);
+    const season = meta?.season ?? auto.season ?? null;
+    const episode = meta?.episode ?? auto.episode ?? null;
+    const smartKey = season && episode ? `series|ep|${sName}|s${season}e${episode}` : `series|t|${sName}`;
+    return { rawKey, smartKey, year: null };
+  }
+  if (type === 'movie') {
+    const cleaned = cleanTitleForSearch(title);
+    const base = normText(cleaned.query || title);
+    const year = String(meta?.year || cleaned.year || '').trim() || null;
+    return { rawKey, smartKey: `movie|t|${base}`, year };
+  }
+  return { rawKey, smartKey: `live|t|${normText(title)}`, year: null };
+}
+
+class DuplicateIndex {
+  constructor() {
+    this.byUrl = new Map();
+    this.byRaw = new Map();
+    this.bySmart = new Map(); // smartKey -> Array<{ item, year }>
+  }
+  add(row) {
+    if (row.source_url) this.byUrl.set(row.source_url, row);
+    const sig = itemSig(row.type, row.title, row.metadata);
+    if (!this.byRaw.has(sig.rawKey)) this.byRaw.set(sig.rawKey, row);
+    if (!this.bySmart.has(sig.smartKey)) this.bySmart.set(sig.smartKey, []);
+    this.bySmart.get(sig.smartKey).push({ item: row, year: sig.year });
+  }
+  find(type, title, sourceUrl = null, meta = null) {
+    if (sourceUrl && this.byUrl.has(sourceUrl)) return { match: this.byUrl.get(sourceUrl), reason: 'url' };
+    const sig = itemSig(type, title, meta);
+    if (this.byRaw.has(sig.rawKey)) return { match: this.byRaw.get(sig.rawKey), reason: 'title' };
+    const candidates = this.bySmart.get(sig.smartKey);
+    if (candidates?.length) {
+      for (const cand of candidates) {
+        // Para películas: si ambos tienen año explícito y son distintos (ej. remake 1994 vs 2019), no es duplicado
+        if (type === 'movie' && sig.year && cand.year && sig.year !== cand.year) continue;
+        return { match: cand.item, reason: 'title' };
+      }
+    }
+    return null;
+  }
+}
+
+async function buildDuplicateIndex(db, type = null) {
+  const idx = new DuplicateIndex();
+  const r = type
+    ? await db.query(
+      `select i.id, i.type, i.title, i.source_url, i.metadata, i.category_id, c.name as category_name
+         from catalog_items i left join catalog_categories c on c.id=i.category_id
+        where i.type=$1`, [type])
+    : await db.query(
+      `select i.id, i.type, i.title, i.source_url, i.metadata, i.category_id, c.name as category_name
+         from catalog_items i left join catalog_categories c on c.id=i.category_id`);
+  for (const row of r.rows) idx.add(row);
+  return idx;
+}
+
+/** Verifica si ya existe un canal, película o capítulo igual en el catálogo. */
+export async function checkCatalogDuplicate({ type = 'live', title = '', sourceUrl = '', metadata = null } = {}) {
+  if (!VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
+  const t = String(title ?? '').trim();
+  const u = String(sourceUrl ?? '').trim();
+  if (!t && !u) return { exists: false };
+  const idx = await buildDuplicateIndex({ query: q }, u ? null : type);
+  const found = idx.find(type, t, u || null, metadata);
+  if (!found) return { exists: false };
+  return {
+    exists: true,
+    reason: found.reason,
+    existing: {
+      id: found.match.id,
+      type: found.match.type,
+      title: found.match.title,
+      categoryId: found.match.category_id,
+      categoryName: found.match.category_name ?? null,
+    },
+  };
+}
+
 /**
  * Importa una lista (texto M3U o URL) y actualiza el catálogo central.
  *  mode 'merge'  : agrega nuevos y actualiza existentes (por URL de origen)
  *  mode 'replace': además OCULTA lo que ya no está en la lista (no borra progreso ni favoritos)
  *  strictType    : si true (por defecto), respeta estrictamente defaultType sin mezclar TV/Películas/Series
+ *  skipDuplicates: si true, verifica por URL o título/capítulo y omite los que ya existen en el sistema
  *  categoryId / categoryName + forceCategory: permite asignar o crear categoría al importar
  */
 export async function importM3U({
   m3uText, m3uUrl, mode = 'merge', defaultType = 'live',
-  strictType = true, categoryId = null, categoryName = null, forceCategory = false,
+  strictType = true, skipDuplicates = false, categoryId = null, categoryName = null, forceCategory = false,
 }) {
   if (!['merge', 'replace'].includes(mode)) throw new HttpError(400, 'invalid_mode', "mode: 'merge' o 'replace'");
   if (!['live', 'movie', 'series'].includes(defaultType)) throw new HttpError(400, 'invalid_type', 'defaultType: live, movie o series');
@@ -70,11 +163,21 @@ export async function importM3U({
       fixedCat = cr.rows[0];
     }
     const fallbackCatName = String(categoryName ?? '').trim().slice(0, 120) || null;
+    const dupIdx = skipDuplicates ? await buildDuplicateIndex(c) : null;
     const catIds = new Map();
-    let inserted = 0, updated = 0;
+    let inserted = 0, updated = 0, skipped = 0;
     const seen = [];
     for (const [i, e] of entries.entries()) {
       const type = fixedCat && forceCategory ? fixedCat.type : (strictType ? defaultType : guessType(e, defaultType));
+      const meta = type === 'series' ? (seriesInfo(e.title) ?? {}) : {};
+      if (dupIdx) {
+        const dup = dupIdx.find(type, e.title, e.url, meta);
+        if (dup) {
+          skipped++;
+          if (dup.match?.id) seen.push(dup.match.id);
+          continue;
+        }
+      }
       let cid;
       if (fixedCat && (forceCategory || !e.attrs['group-title'])) {
         if (fixedCat.type === type) {
@@ -93,7 +196,6 @@ export async function importM3U({
         }
         cid = catIds.get(ck);
       }
-      const meta = type === 'series' ? (seriesInfo(e.title) ?? {}) : {};
       const r = await c.query(
         `insert into catalog_items (category_id, type, title, logo_url, source_url, tvg_id, sort_order, metadata)
          values ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -104,15 +206,16 @@ export async function importM3U({
         [cid, type, e.title.slice(0, 300), e.attrs['tvg-logo'] || null, e.url, e.attrs['tvg-id'] || null, i, JSON.stringify(meta)]);
       if (r.rows[0].inserted) inserted++; else updated++;
       seen.push(r.rows[0].id);
+      if (dupIdx) dupIdx.add({ id: r.rows[0].id, type, title: e.title.slice(0, 300), source_url: e.url, metadata: meta });
     }
     let hidden = 0;
     if (mode === 'replace') {
       const h = await c.query('update catalog_items set hidden=true, updated_at=now() where not (id = any($1::uuid[])) and not hidden', [seen]);
       hidden = h.rowCount;
     }
-    return { entries: entries.length, inserted, updated, hidden, categories: catIds.size };
+    return { entries: entries.length, inserted, updated, skipped, hidden, categories: catIds.size };
   }).then((res) => {
-    if (defaultType === 'movie' || defaultType === 'series') scheduleAutoEnrichBatch(defaultType);
+    if ((defaultType === 'movie' || defaultType === 'series') && res.inserted > 0) scheduleAutoEnrichBatch(defaultType);
     return res;
   });
 }
@@ -207,7 +310,27 @@ export async function createCatalogItem(body = {}) {
     sortOrder = n;
   }
 
+  const skipDuplicates = Boolean(body.skipDuplicates);
+
   return tx(async (c) => {
+    if (skipDuplicates) {
+      const idx = await buildDuplicateIndex(c);
+      const found = idx.find(type, title, sourceUrl, metadata);
+      if (found) {
+        return {
+          skipped: true,
+          duplicate: true,
+          reason: found.reason,
+          existing: {
+            id: found.match.id,
+            type: found.match.type,
+            title: found.match.title,
+            category_id: found.match.category_id,
+            category_name: found.match.category_name ?? null,
+          },
+        };
+      }
+    }
     const dup = await c.query('select id from catalog_items where source_url=$1', [sourceUrl]);
     if (dup.rowCount) throw new HttpError(409, 'source_url_taken', 'Ya existe un contenido con esa URL de origen');
     const categoryId = await resolveCategory(c, { categoryId: body.categoryId || null, categoryName: body.categoryName, type });
@@ -224,7 +347,7 @@ export async function createCatalogItem(body = {}) {
       throw err;
     }
   }).then((created) => {
-    if ((type === 'movie' || type === 'series') && (!created.logo_url || !created.metadata?.overview)) {
+    if (!created.skipped && (type === 'movie' || type === 'series') && (!created.logo_url || !created.metadata?.overview)) {
       scheduleAutoEnrich(created.id);
     }
     return created;
@@ -374,11 +497,13 @@ export async function createCatalogCategory(body = {}) {
   }
 }
 
-/** Mueve uno o varios canales/contenidos a otra categoría (existente o nueva), actualizando su tipo para mantener separación estricta. */
+/** Mueve uno, varios o todos los canales/contenidos filtrados a otra categoría (existente o nueva), actualizando su tipo. */
 export async function moveCatalogItems(body = {}) {
   const ids = Array.isArray(body.itemIds) ? [...new Set(body.itemIds.map((x) => String(x ?? '').trim()).filter(Boolean))] : [];
-  if (!ids.length) throw new HttpError(400, 'items_required', 'Elegí al menos un canal para mover');
-  if (ids.length > 2000) throw new HttpError(400, 'too_many_items', 'Máximo 2000 canales por operación');
+  const filter = body.filter && typeof body.filter === 'object' ? body.filter : null;
+  if (!ids.length && !filter) throw new HttpError(400, 'items_required', 'Elegí al menos un canal para mover');
+  if (ids.length > 5000) throw new HttpError(400, 'too_many_items', 'Máximo 5000 canales por selección manual');
+  if (filter?.type && !VALID_TYPES.includes(filter.type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
 
   return tx(async (c) => {
     let target;
@@ -403,12 +528,28 @@ export async function moveCatalogItems(body = {}) {
 
     let moved;
     try {
-      moved = await c.query(
-        `update catalog_items set category_id=$1, type=$2, updated_at=now()
-          where id = any($3::uuid[]) returning id, title, metadata`,
-        [target.id, target.type, ids]);
+      if (ids.length) {
+        moved = await c.query(
+          `update catalog_items set category_id=$1, type=$2, updated_at=now()
+            where id = any($3::uuid[]) returning id, title, metadata`,
+          [target.id, target.type, ids]);
+      } else {
+        const params = [target.id, target.type];
+        const where = [];
+        if (filter.categoryId) { params.push(filter.categoryId); where.push(`category_id=$${params.length}`); }
+        if (filter.type) { params.push(filter.type); where.push(`type=$${params.length}`); }
+        if (filter.search && String(filter.search).trim()) {
+          params.push(`%${String(filter.search).trim().toLowerCase()}%`);
+          where.push(`lower(title) like $${params.length}`);
+        }
+        const clause = where.length ? `where ${where.join(' and ')}` : '';
+        moved = await c.query(
+          `update catalog_items set category_id=$1, type=$2, updated_at=now()
+            ${clause} returning id, title, metadata`,
+          params);
+      }
     } catch (err) {
-      if (err.code === '22P02') throw new HttpError(400, 'invalid_id', 'Algún identificador de canal es inválido');
+      if (err.code === '22P02') throw new HttpError(400, 'invalid_id', 'Algún identificador de canal o categoría es inválido');
       throw err;
     }
 

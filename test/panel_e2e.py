@@ -55,11 +55,12 @@ with sync_playwright() as p:
     # Ajustes
     pg.click('nav a[href="#/ajustes"]'); pg.wait_for_selector('form[data-form=settings]')
     assert pg.locator('input[name=c3]').count() == 0, 'Etapa 3: no debe haber recargo por pantallas'
+    pg.wait_for_selector('#tmdbKeyInput')
     pg.fill('input[name=brand_name]','MiTV')
     pg.fill('#waTplInput', '⭐ BIENVENIDO A {marca} ({plan})\nUsuario: {usuario}\nClave: {clave}\nPantallas: {pantallas}\nVence: {vencimiento}\nApp: {apk_url}')
     assert '⭐ BIENVENIDO A MiTV' in pg.inner_text('#waPreview'), pg.inner_text('#waPreview')
     pg.screenshot(path=f'{OUT}/owner-etapa4-ajustes.png')
-    pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, plantilla WhatsApp personalizada y hasta 3 pantallas sin recargo)')
+    pg.click('form[data-form=settings] button[type=submit]'); assert 'guardados' in toast(pg); assert pg.inner_text('#brandName')=='MiTV'; ok('Ajustes guardados (marca MiTV, sección TMDB visible, plantilla WhatsApp y hasta 3 pantallas sin recargo)')
     # Packs
     pg.click('nav a[href="#/packs"]'); pg.wait_for_selector('text=Nuevo pack')
     for name,tier,cr,price in [('Pack Inicial','Inicial',10,30000),('Pack Plata','Plata',30,75000),('Pack Oro','Oro',100,200000)]:
@@ -79,15 +80,22 @@ with sync_playwright() as p:
     pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U: '+pg.inner_text('#toast'))
     pg.wait_for_selector('td a:text-is("Noticias")'); pg.click('td a:text-is("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
     pg.click('button[data-act=toggleItem][data-field=hidden]'); pg.wait_for_selector('text=En mantenimiento'); ok('Canal puesto en mantenimiento desde el panel')
-    # Agregar, editar y eliminar canal individual
+    # Agregar, verificar duplicado, editar y eliminar canal individual
     pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
     pg.fill('form[data-form=item] input[name=title]', 'Canal Música HD')
     pg.fill('form[data-form=item] input[name=sourceUrl]', 'https://example.com/live/musica.m3u8')
     pg.select_option('form[data-form=item] select[name=categoryId]', '__new__')
     pg.fill('form[data-form=item] input[name=categoryName]', 'Música')
+    pg.click('#checkDupBtn'); wait_text(pg, '#dupCheckMsg', 'Disponible')
     pg.screenshot(path=f'{OUT}/owner-agregar-canal.png')
     pg.click('form[data-form=item] button[type=submit]'); wait_text(pg, '#toast', 'Canal agregado')
     pg.wait_for_selector('td:has-text("Canal Música HD")'); pg.screenshot(path=f'{OUT}/owner-contenido.png'); ok('Canal individual agregado en categoría nueva "Música"')
+    # Intentar cargar duplicado con distinta URL -> verificar aviso y omitir
+    pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
+    pg.fill('form[data-form=item] input[name=title]', 'Canal Música HD')
+    pg.fill('form[data-form=item] input[name=sourceUrl]', 'https://example.com/live/musica_otro.m3u8')
+    pg.click('#checkDupBtn'); wait_text(pg, '#dupCheckMsg', 'Ya existe')
+    pg.click('form[data-form=item] button[type=submit]'); wait_text(pg, '#toast', 'Omitido'); ok('Duplicado detectado y omitido en alta individual')
     pg.click('button[data-act=itemForm][title="Editar canal"]'); pg.wait_for_selector('form[data-form=item]')
     pg.fill('form[data-form=item] input[name=title]', 'Canal Música 4K')
     pg.click('form[data-form=item] button[type=submit]'); wait_text(pg, '#toast', 'Canal actualizado')
@@ -109,18 +117,22 @@ with sync_playwright() as p:
     pg.fill('form[data-form=importM3U] input[name=categoryName]', 'Cine 24hs TV')
     pg.fill('textarea[name=m3uText]', '#EXTM3U\n#EXTINF:-1,Cine Accion TV\nhttps://example.com/movie/accion24.mp4\n#EXTINF:-1,Cine Comedia TV\nhttps://example.com/movie/comedia24.mp4\n')
     pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', 'Importado')
+    # Reimportar la misma lista con distinta URL y skipDuplicates tildado -> 2 omitidas
+    pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    pg.fill('textarea[name=m3uText]', '#EXTM3U\n#EXTINF:-1,Cine Accion TV\nhttps://example.com/movie/accion24_v2.mp4\n#EXTINF:-1,Cine Comedia TV\nhttps://example.com/movie/comedia24_v2.mp4\n')
+    pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', '2 omitidas'); ok('M3U omitió 2 canales duplicados automáticamente')
     pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Cine Accion TV")')
     # Verificar separación estricta: pestaña Películas NO debe mostrar canales de TV
     pg.click('button[data-act=contentType][data-val=movie]')
     pg.wait_for_selector('button[data-act=contentType][data-val=movie].on')
     assert 'Cine Accion TV' not in pg.inner_text('#itemsCard'); ok('Etapa 6: canales TV con .mp4 no se mezclan en Películas')
-    # Seleccionar 2 canales y moverlos en lote a "TV Favoritos"
+    # Seleccionar 2 canales desde la barra visible (funciona en PC y celular) y moverlos en lote a "TV Favoritos"
     pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
-    pg.wait_for_selector('#selAllItems'); pg.check('#selAllItems')
-    pg.wait_for_selector('#bulkBar:not(.hidden)')
+    pg.wait_for_selector('#selPageItems'); pg.check('#selPageItems')
+    pg.wait_for_selector('#bulkMoveBtn:not([disabled])')
     pg.screenshot(path=f'{OUT}/owner-etapa2-mover.png')
-    pg.click('#bulkBar button[data-act=moveItemsModal]'); pg.wait_for_selector('form[data-form=moveItems]')
+    pg.click('#bulkMoveBtn'); pg.wait_for_selector('form[data-form=moveItems]')
     target_val = pg.eval_on_selector('form[data-form=moveItems] select[name=target]', 's => [...s.options].find(o => o.text.includes("TV Favoritos")).value')
     pg.select_option('form[data-form=moveItems] select[name=target]', target_val)
     pg.click('form[data-form=moveItems] button[type=submit]'); wait_text(pg, '#toast', 'Se movieron 2 canales')

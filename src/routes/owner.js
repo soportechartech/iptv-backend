@@ -7,7 +7,7 @@ import { activatePairing } from '../services/pairing.js';
 import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
-import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems } from '../services/catalog.js';
+import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems, checkCatalogDuplicate } from '../services/catalog.js';
 import { enrichCatalogItem, enrichCatalogBatch } from '../services/tmdb.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
@@ -183,6 +183,17 @@ export default async function ownerRoutes(app) {
       throw err;
     }
   });
+  app.get('/api/owner/catalog/check-duplicate', async (req) => checkCatalogDuplicate({
+    type: req.query.type || 'live',
+    title: req.query.title || '',
+    sourceUrl: req.query.sourceUrl || '',
+    metadata: {
+      series: req.query.series || undefined,
+      season: req.query.season ? Number(req.query.season) : undefined,
+      episode: req.query.episode ? Number(req.query.episode) : undefined,
+      year: req.query.year || undefined,
+    },
+  }));
   app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
   app.post('/api/owner/catalog/items/move', async (req) => moveCatalogItems(req.body ?? {}));
   app.post('/api/owner/catalog/items/:id/enrich', async (req) => enrichCatalogItem(req.params.id, { force: req.body?.force !== false }));
