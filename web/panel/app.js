@@ -748,10 +748,12 @@ async function ownerContent(el, q) {
   ]);
   window.__cats = cats;
   window.__items = items;
+  window.__selectAllFiltered = false;
   const activeCat = q.c ? cats.find((c) => c.id === q.c) : null;
   const activeType = activeCat ? '' : (q.t || '');
   const defType = activeCat?.type || q.t || 'live';
   const hasFilter = Boolean(q.c || q.s || q.t);
+  window.__contentFilter = { categoryId: q.c || '', type: activeType || '', search: q.s || '', total: items.length };
   const totalCatalogItems = cats.reduce((a, c) => a + Number(c.items || 0), 0);
   const hasAnything = totalCatalogItems > 0 || cats.length > 0 || items.length > 0;
 
@@ -784,11 +786,15 @@ async function ownerContent(el, q) {
         <input type="hidden" name="t" value="${esc(activeType)}">
         <button class="btn shrink" type="submit">Buscar</button>
       </form>
-      ${pageItems.length ? `<div id="bulkBar" class="bulk-bar hidden">
-        <span><b id="bulkCount">0</b> seleccionados</span>
+      ${pageItems.length ? `<div id="bulkBar" class="bulk-bar">
+        <div class="row-acts" style="align-items:center">
+          <label class="check"><input type="checkbox" id="selPageItems"> Seleccionar ${items.length > pageItems.length ? `página (${pageItems.length})` : `todos (${pageItems.length})`}</label>
+          ${items.length > pageItems.length ? `<button class="btn sm" type="button" id="selAllFilteredBtn" data-act="selectAllFiltered">☑️ Seleccionar todos (${items.length})</button>` : ''}
+          <span class="small muted"><b id="bulkCount">0</b> seleccionados</span>
+        </div>
         <div class="row-acts">
-          <button class="btn sm primary" type="button" data-act="moveItemsModal">📂 Mover a categoría</button>
-          <button class="btn sm" type="button" data-act="clearSelection">Limpiar</button>
+          <button class="btn sm primary" type="button" id="bulkMoveBtn" data-act="moveItemsModal" disabled>📂 Mover a categoría</button>
+          <button class="btn sm hidden" type="button" id="bulkClearBtn" data-act="clearSelection">Limpiar</button>
         </div>
       </div>
       <div class="tablewrap"><table class="list resp"><thead><tr><th class="chk-col"><input type="checkbox" id="selAllItems" aria-label="Seleccionar todos"></th><th>Título</th><th>Tipo</th><th>Destacado</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
@@ -846,27 +852,38 @@ async function ownerContent(el, q) {
         <label>Nombre de la categoría nueva</label>
         <input name="categoryName" maxlength="120" placeholder="Ej: Deportes HD, Cine 24/7, Terror…">
       </div>
+      <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados (si ya existe el canal, película o capítulo en el sistema, no cargarlo)</label>
       <label class="check"><input type="checkbox" name="autoDetect"> Detectar tipo automáticamente por URL (puede mezclar TV, Películas y Series)</label>
       <button class="btn primary block" type="submit">Importar</button></form>`;
 
   $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
   const syncBulk = () => {
     const chks = $$('.item-chk', el);
-    const sel = chks.filter((x) => x.checked).length;
+    const checkedCount = chks.filter((x) => x.checked).length;
+    if (checkedCount < chks.length) window.__selectAllFiltered = false;
+    const totalSel = window.__selectAllFiltered ? (window.__contentFilter?.total || checkedCount) : checkedCount;
     const bar = $('#bulkBar', el);
-    if (bar) bar.classList.toggle('hidden', sel === 0);
+    if (bar) bar.classList.toggle('active', totalSel > 0);
     const cnt = $('#bulkCount', el);
-    if (cnt) cnt.textContent = String(sel);
-    const all = $('#selAllItems', el);
-    if (all) {
-      all.checked = chks.length > 0 && sel === chks.length;
-      all.indeterminate = sel > 0 && sel < chks.length;
+    if (cnt) cnt.textContent = window.__selectAllFiltered ? `TODOS (${totalSel})` : String(totalSel);
+    const moveBtn = $('#bulkMoveBtn', el);
+    if (moveBtn) moveBtn.disabled = totalSel === 0;
+    const clearBtn = $('#bulkClearBtn', el);
+    if (clearBtn) clearBtn.classList.toggle('hidden', totalSel === 0);
+    for (const master of [$('#selAllItems', el), $('#selPageItems', el)]) {
+      if (!master) continue;
+      master.checked = chks.length > 0 && checkedCount === chks.length;
+      master.indeterminate = checkedCount > 0 && checkedCount < chks.length;
     }
   };
-  $('#selAllItems', el)?.addEventListener('change', (e) => {
-    $$('.item-chk', el).forEach((c) => { c.checked = e.target.checked; });
+  window.__syncBulk = syncBulk;
+  const togglePageAll = (checked) => {
+    window.__selectAllFiltered = false;
+    $$('.item-chk', el).forEach((c) => { c.checked = checked; });
     syncBulk();
-  });
+  };
+  $('#selAllItems', el)?.addEventListener('change', (e) => togglePageAll(e.target.checked));
+  $('#selPageItems', el)?.addEventListener('change', (e) => togglePageAll(e.target.checked));
   $$('.item-chk', el).forEach((c) => c.addEventListener('change', syncBulk));
   $('#contentCatFilter', el)?.addEventListener('change', (e) => {
     const cid = e.target.value;
@@ -958,6 +975,11 @@ ACT.itemForm = (d) => {
         <label class="check"><input type="checkbox" name="featured" ${it.featured ? 'checked' : ''}> ★ Destacado en Inicio</label>
         <label class="check"><input type="checkbox" name="hidden" ${it.hidden ? 'checked' : ''}> En mantenimiento (oculto)</label>
       </div>
+      ${!it.id ? `<div class="row" style="margin-top:4px;align-items:center">
+        <label class="check" style="margin:0"><input type="checkbox" name="skipDuplicates" checked> Omitir si ya existe un canal o título igual</label>
+        <button class="btn sm shrink" type="button" id="checkDupBtn">🔍 Verificar si ya existe</button>
+      </div>
+      <div id="dupCheckMsg" class="hint hidden"></div>` : ''}
       <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Opciones avanzadas (TVG ID, orden)</summary>
         <div class="row">
           <div><label>TVG ID (opcional)</label><input name="tvgId" maxlength="120" value="${esc(it.tvg_id || '')}"></div>
@@ -971,6 +993,27 @@ ACT.itemForm = (d) => {
   const prevImg = $('#itemLogoPrev img', form);
   prevImg.addEventListener('error', () => $('#itemLogoPrev', form).classList.add('hidden'));
   form.elements.logoUrl.addEventListener('input', () => updateLogoPreview(form));
+  $('#checkDupBtn', form)?.addEventListener('click', async () => {
+    const d = formData(form);
+    const msg = $('#dupCheckMsg', form);
+    if (!d.title && !d.sourceUrl) { msg.textContent = 'Escribí el nombre o la URL primero.'; msg.className = 'hint'; return; }
+    msg.textContent = 'Verificando…'; msg.className = 'hint';
+    try {
+      const qs = new URLSearchParams({
+        type: d.type, title: d.title || '', sourceUrl: d.sourceUrl || '',
+        ...(d.series ? { series: d.series } : {}), ...(d.season ? { season: d.season } : {}),
+        ...(d.episode ? { episode: d.episode } : {}), ...(d.year ? { year: d.year } : {}),
+      });
+      const r = await GET(`/api/owner/catalog/check-duplicate?${qs}`);
+      if (r.exists) {
+        msg.innerHTML = `<span class="badge warn">⚠️ Ya existe</span> <b>${esc(r.existing.title)}</b>${r.existing.categoryName ? ` en "${esc(r.existing.categoryName)}"` : ''} (${r.reason === 'url' ? 'misma URL' : 'mismo título'}). Si dejás tildado "Omitir", no se duplicará.`;
+      } else {
+        msg.innerHTML = '<span class="badge ok">✔ Disponible</span> No está cargado todavía en el sistema.';
+      }
+    } catch (err) {
+      msg.textContent = err.message;
+    }
+  });
   LIVE.itemForm(form);
   updateLogoPreview(form);
 };
@@ -1004,6 +1047,7 @@ FORM.item = async (d) => {
     tvgId: d.tvgId || null,
     featured: d.featured,
     hidden: d.hidden,
+    ...(!d.id ? { skipDuplicates: Boolean(d.skipDuplicates) } : {}),
   };
   if (d.sortOrder !== '' && d.sortOrder !== undefined) body.sortOrder = Number(d.sortOrder);
   if (d.categoryId && d.categoryId !== '__new__') body.categoryId = d.categoryId;
@@ -1023,6 +1067,10 @@ FORM.item = async (d) => {
     ? await PATCH(`/api/owner/catalog/items/${d.id}`, body)
     : await POST('/api/owner/catalog/items', body);
   closeModal();
+  if (saved.skipped) {
+    toast(`Omitido ✔ Ya existe "${saved.existing?.title || d.title}"${saved.existing?.category_name ? ` en "${saved.existing.category_name}"` : ''}`, 'ok');
+    return;
+  }
   toast(d.id ? 'Canal actualizado ✔' : 'Canal agregado ✔', 'ok');
   const target = buildHash('contenido', { c: saved.category_id });
   if (location.hash !== target) location.hash = target; else render();
@@ -1090,13 +1138,16 @@ ACT.contentPage = (d) => {
   location.hash = buildHash('contenido', { ...p.q, p: Number(d.p) > 1 ? d.p : '' });
 };
 
+ACT.selectAllFiltered = () => {
+  window.__selectAllFiltered = true;
+  $$('.item-chk').forEach((c) => { c.checked = true; });
+  window.__syncBulk?.();
+};
+
 ACT.clearSelection = () => {
+  window.__selectAllFiltered = false;
   $$('.item-chk').forEach((c) => { c.checked = false; });
-  const all = $('#selAllItems');
-  if (all) { all.checked = false; all.indeterminate = false; }
-  $('#bulkBar')?.classList.add('hidden');
-  const cnt = $('#bulkCount');
-  if (cnt) cnt.textContent = '0';
+  window.__syncBulk?.();
 };
 
 ACT.newCategoryForm = (d) => {
@@ -1120,19 +1171,22 @@ FORM.newCategory = async (d) => {
 };
 
 ACT.moveItemsModal = (d) => {
-  const ids = d.id ? [d.id] : $$('.item-chk').filter((c) => c.checked).map((c) => c.value);
-  if (!ids.length) { toast('Seleccioná al menos un canal', 'bad'); return; }
+  const moveAll = !d.id && Boolean(window.__selectAllFiltered);
+  const ids = d.id ? [d.id] : (moveAll ? [] : $$('.item-chk').filter((c) => c.checked).map((c) => c.value));
+  const count = moveAll ? (window.__contentFilter?.total || 0) : ids.length;
+  if (!count) { toast('Seleccioná al menos un canal', 'bad'); return; }
   const cats = window.__cats || [];
   const item = d.id ? (window.__items || []).find((x) => x.id === d.id) : null;
-  const defType = item?.type || 'live';
+  const defType = item?.type || window.__contentFilter?.type || 'live';
   const opts = [
     ...cats.map((c) => [c.id, `${c.name} · ${TYPES[c.type]} (${c.items})`]),
     ['__new__', '➕ Crear categoría nueva…'],
   ];
   const defTarget = opts.length > 1 ? opts[0][0] : '__new__';
-  openModal(item ? `Mover: ${item.title}` : `Mover ${plural(ids.length, 'canal', 'canales')}`, `<form data-form="moveItems" data-live="moveItems">
+  openModal(item ? `Mover: ${item.title}` : `Mover ${plural(count, 'contenido', 'contenidos')}`, `<form data-form="moveItems" data-live="moveItems">
     <input type="hidden" name="itemIds" value="${esc(ids.join(','))}">
-    <p class="small muted">Se ${ids.length === 1 ? 'moverá 1 contenido' : `moverán ${ids.length} contenidos`} a la categoría elegida (su sección se ajusta automáticamente para mantener TV, Películas y Series separados).</p>
+    <input type="hidden" name="moveAll" value="${moveAll ? '1' : '0'}">
+    <p class="small muted">Se ${count === 1 ? 'moverá 1 contenido' : `moverán ${count} contenidos`} a la categoría elegida (su sección se ajusta automáticamente para mantener TV, Películas y Series separados).</p>
     <label>Categoría destino</label>
     ${select('target', opts, defTarget, 'id="moveCatSel"')}
     <div id="moveNewCatWrap" class="${defTarget === '__new__' ? '' : 'hidden'}">
@@ -1140,7 +1194,7 @@ ACT.moveItemsModal = (d) => {
       <label>Nombre de la nueva categoría</label>
       <input name="categoryName" maxlength="120" placeholder="Ej: Deportes, Cine de acción…">
     </div>
-    <button class="btn primary block" type="submit">📂 Mover ${ids.length === 1 ? 'canal' : `${ids.length} canales`}</button>
+    <button class="btn primary block" type="submit">📂 Mover ${count === 1 ? 'contenido' : `${count} contenidos`}</button>
   </form>`);
   LIVE.moveItems($('#modalBody form[data-form=moveItems]'));
 };
@@ -1150,8 +1204,17 @@ LIVE.moveItems = (f) => {
   f.elements.categoryName.required = isNew;
 };
 FORM.moveItems = async (d) => {
-  const itemIds = String(d.itemIds || '').split(',').filter(Boolean);
-  const body = { itemIds };
+  const body = {};
+  if (d.moveAll === '1') {
+    const f = window.__contentFilter || {};
+    body.filter = {
+      ...(f.categoryId ? { categoryId: f.categoryId } : {}),
+      ...(f.type ? { type: f.type } : {}),
+      ...(f.search ? { search: f.search } : {}),
+    };
+  } else {
+    body.itemIds = String(d.itemIds || '').split(',').filter(Boolean);
+  }
   if (d.target === '__new__') {
     if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
     body.categoryName = d.categoryName;
@@ -1179,7 +1242,7 @@ LIVE.importM3U = (f) => {
   if (f.elements.categoryName) f.elements.categoryName.required = Boolean(isNew);
 };
 FORM.importM3U = async (d, f) => {
-  const body = { mode: d.mode, defaultType: d.defaultType, strictType: !d.autoDetect };
+  const body = { mode: d.mode, defaultType: d.defaultType, strictType: !d.autoDetect, skipDuplicates: Boolean(d.skipDuplicates) };
   if (d.importCat === '__new__') {
     if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
     body.categoryName = d.categoryName;
@@ -1198,7 +1261,7 @@ FORM.importM3U = async (d, f) => {
   if (d.mode === 'replace' && !confirm('Modo reemplazar: lo que no venga en esta lista queda oculto. ¿Seguir?')) return;
   toast('Importando… puede tardar si la lista es grande');
   const r = await POST('/api/owner/catalog/import', body);
-  toast(`Importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
+  toast(`Importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.skipped ? `, ${r.skipped} omitidas (duplicadas)` : ''}${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
   render();
 };
 ACT.toggleCat = async (d) => { await PATCH(`/api/owner/catalog/categories/${d.id}`, { hidden: d.hidden !== 'true' }); render(); };
@@ -1267,6 +1330,7 @@ async function ownerSettings(el) {
   const s = S.settings = await GET('/api/owner/settings');
   const defTpl = s.default_whatsapp_template || '';
   const curTpl = (s.whatsapp_template || '').trim() || defTpl;
+  const hasTmdb = Boolean((s.tmdb_api_key || '').trim());
   el.innerHTML = `<div class="top"><h2>Ajustes del negocio</h2></div>
     <form class="card" data-form="settings" style="max-width:720px">
       <label>Nombre de la marca (aparece en la ficha y en las apps)</label><input name="brand_name" required maxlength="60" value="${esc(s.brand_name)}">
@@ -1277,9 +1341,14 @@ async function ownerSettings(el) {
         <div><label>Avisar saldo bajo desde (créditos)</label><input name="low_balance_threshold" type="number" min="0" value="${s.low_balance_threshold ?? 2}"></div></div>
       <div class="row"><div><label>Link de descarga del APK (va en la ficha)</label><input name="apk_download_url" value="${esc(s.apk_download_url || '')}"></div>
         <div><label>Código Downloader</label><input name="downloader_code" value="${esc(s.downloader_code || '')}"></div></div>
-      <label>Clave gratuita de TMDB (portadas, sinopsis y reparto automático de películas/series)</label>
-      <input name="tmdb_api_key" autocomplete="off" value="${esc(s.tmdb_api_key || '')}" placeholder="Pegá acá tu API Key o Token de lectura de themoviedb.org">
-      <div class="hint">100% gratis en themoviedb.org → Configuración → API. Al cargarla, las películas nuevas se completan solas.</div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+      <div class="top" style="margin-bottom:6px">
+        <h3 style="margin:0;flex:1">✨ TMDB · Portadas, sinopsis y reparto automático</h3>
+        <span class="badge ${hasTmdb ? 'ok' : 'warn'}">${hasTmdb ? '✔ Configurada' : 'Sin configurar'}</span>
+      </div>
+      <label>Clave gratuita de TMDB (API Key o Token de lectura)</label>
+      <input name="tmdb_api_key" id="tmdbKeyInput" autocomplete="off" value="${esc(s.tmdb_api_key || '')}" placeholder="Pegá acá tu API Key o Token de lectura de themoviedb.org">
+      <div class="hint">100% gratis en themoviedb.org → Configuración → API. Al guardarla, las películas y series nuevas completan portada, sinopsis y reparto solas (y podés actualizar las viejas desde Contenido → ✨ Portadas TMDB).</div>
       <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
       <div class="top" style="margin-bottom:6px">
         <h3 style="margin:0;flex:1">💬 Plantilla de Ficha WhatsApp</h3>
@@ -1338,6 +1407,7 @@ FORM.settings = async (d) => {
   });
   $('#brandName').textContent = S.settings.brand_name;
   toast('Ajustes guardados ✔', 'ok');
+  render();
 };
 
 VIEWS.owner = {

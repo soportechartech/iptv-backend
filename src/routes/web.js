@@ -36,8 +36,17 @@ async function sendFile(reply, rel, headers = SECURITY, root = ROOT) {
   let data;
   try { data = await fs.readFile(full); } catch { return reply.code(404).send({ error: 'not_found', message: 'No encontrado' }); }
   const ext = path.extname(full);
-  reply.headers(headers).header('content-type', TYPES[ext] ?? 'application/octet-stream')
-    .header('cache-control', ext === '.html' || rel.startsWith('panel/') ? 'no-cache' : 'public, max-age=300');
+  const noStore = ext === '.html' || rel.startsWith('panel/') || rel.startsWith('activar/');
+  reply.headers(headers).header('content-type', TYPES[ext] ?? 'application/octet-stream');
+  if (noStore) {
+    reply
+      .header('cache-control', 'no-store, no-cache, must-revalidate, max-age=0')
+      .header('cdn-cache-control', 'no-store')
+      .header('cloudflare-cdn-cache-control', 'no-store')
+      .header('pragma', 'no-cache');
+  } else {
+    reply.header('cache-control', 'public, max-age=300');
+  }
   return reply.send(data);
 }
 

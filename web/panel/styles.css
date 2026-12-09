@@ -119,7 +119,9 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 .row-acts { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .list tr.cat-on td { background: rgba(138,43,255,.14); }
 .chk-col { width: 34px; text-align: center; }
-.bulk-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--accent); }
+.bulk-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--line); }
+.bulk-bar.active { border-color: var(--accent); }
+.bulk-bar .check { margin: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Toast */
@@ -144,5 +146,6 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   .list.resp td::before { content: attr(data-l); color: var(--muted); font-size: 13px; }
   .list.resp td.main-cell { font-weight: 600; font-size: 16px; }
   .list.resp td.main-cell::before { content: none; }
+  .list.resp td.chk-col { width: auto; text-align: left; }
   .kv { grid-template-columns: 110px 1fr; }
 }
