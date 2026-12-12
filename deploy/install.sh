@@ -103,8 +103,12 @@ echo "==> Backups diarios (03:30, se guardan 14 días en /var/backups/iptv)"
 install -m 750 deploy/backup.sh /usr/local/bin/iptv-backup
 echo '30 3 * * * root /usr/local/bin/iptv-backup >/var/log/iptv-backup.log 2>&1' > /etc/cron.d/iptv-backup
 
-sleep 2
-if curl -fsS http://127.0.0.1:$PORT_APP/api/health >/dev/null; then echo "==> Backend funcionando en http://127.0.0.1:$PORT_APP"; else echo "!! El backend no respondió: journalctl -u iptv-backend -n 50"; fi
+OK_HEALTH=0
+for _ in $(seq 1 10); do
+  if curl -fsS http://127.0.0.1:$PORT_APP/api/health >/dev/null 2>&1; then OK_HEALTH=1; break; fi
+  sleep 1
+done
+if [ "$OK_HEALTH" -eq 1 ]; then echo "==> Backend funcionando en http://127.0.0.1:$PORT_APP"; else echo "!! El backend no respondió: journalctl -u iptv-backend -n 50"; fi
 cat <<'MSG'
 
 Próximos pasos:

@@ -1,7 +1,9 @@
 // Prueba integral contra un servidor corriendo (BASE_URL). Uso: npm run test:smoke
 // Crea datos de prueba con prefijo "t<timestamp>"; usar en una base de pruebas.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { pool } from '../src/db.js';
+import { redis } from '../src/redis.js';
 
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8090';
 const P = 't' + Date.now().toString(36);
@@ -571,5 +573,234 @@ https://origen.example.com/series/${P}/dark2.mp4`;
   await call('DELETE', `/api/owner/catalog/categories/${s1.body.category_id}`, { token: owner });
 });
 
+await step('Sesión del panel: inactividad de 10 min (Redis), ping keepalive y revocación en logout', async () => {
+  const lg = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS } });
+  assert.equal(lg.status, 200);
+  assert.equal(lg.body.idleTimeoutSeconds, 600);
+  const tok = lg.body.token;
+  const payload = JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString());
+  assert.ok(payload.jti, 'JWT de staff debe incluir jti');
+
+  const ping = await call('POST', '/api/staff/ping', { token: tok });
+  assert.equal(ping.status, 200); assert.equal(ping.body.ok, true);
+
+  // Simular que pasaron 10 minutos de inactividad borrando la clave de sesión en Redis
+  await redis.del(`staff:sess:${payload.jti}`);
+  const afterIdle = await call('GET', '/api/owner/me', { token: tok });
+  assert.equal(afterIdle.status, 401);
+  assert.equal(afterIdle.body.error, 'session_expired');
+
+  // Login nuevo + logout explícito revoca inmediatamente el token en el servidor
+  const lg2 = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS } });
+  const tok2 = lg2.body.token;
+  const out = await call('POST', '/api/staff/logout', { token: tok2 });
+  assert.equal(out.status, 200);
+  const afterLogout = await call('GET', '/api/owner/me', { token: tok2 });
+  assert.equal(afterLogout.status, 401);
+});
+
+// Servidor mock local para probar verificador online y Xtream Codes sin depender de Internet
+const mockServer = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://127.0.0.1');
+  if (u.pathname === '/live/ok.m3u8' || u.pathname === '/live/xuser/xpass/101.m3u8') {
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg1.ts\n');
+    return;
+  }
+  if (u.pathname === '/live/html.m3u8') {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><html><body>Error 404</body></html>');
+    return;
+  }
+  if (u.pathname === '/live/dead.m3u8' || u.pathname === '/live/xuser/xpass/102.m3u8') {
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('Not found');
+    return;
+  }
+  if (u.pathname === '/movie/ok.mp4' || u.pathname === '/movie/xuser/xpass/201.mp4' || u.pathname === '/series/xuser/xpass/301.mp4' || u.pathname === '/series/xuser/xpass/302.mp4') {
+    const buf = Buffer.alloc(1024, 0x47);
+    res.writeHead(req.headers.range ? 206 : 200, { 'content-type': 'video/mp4', 'content-length': String(buf.length) });
+    res.end(buf);
+    return;
+  }
+  if (u.pathname === '/player_api.php') {
+    const user = u.searchParams.get('username');
+    const pass = u.searchParams.get('password');
+    const action = u.searchParams.get('action');
+    if (user !== 'xuser' || pass !== 'xpass') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ user_info: { auth: 0 } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (!action) {
+      res.end(JSON.stringify({ user_info: { auth: 1, status: 'Active', exp_date: String(Math.floor(Date.now() / 1000) + 86400 * 30), max_connections: '2', active_cons: '0' } }));
+      return;
+    }
+    if (action === 'get_live_categories') {
+      res.end(JSON.stringify([{ category_id: '10', category_name: `${P} Xtream TV` }]));
+      return;
+    }
+    if (action === 'get_live_streams') {
+      res.end(JSON.stringify([
+        { stream_id: 101, name: `${P} XTV Online`, stream_icon: 'https://img.example.com/xtv.png', epg_channel_id: 'xtv1', category_id: '10' },
+        { stream_id: 102, name: `${P} XTV Caido`, stream_icon: '', epg_channel_id: '', category_id: '10' },
+      ]));
+      return;
+    }
+    if (action === 'get_vod_categories') {
+      res.end(JSON.stringify([
+        { category_id: '20', category_name: `${P} Xtream Accion` },
+        { category_id: '21', category_name: `${P} Xtream Comedia` },
+      ]));
+      return;
+    }
+    if (action === 'get_vod_streams') {
+      const cid = u.searchParams.get('category_id');
+      const all = [
+        { stream_id: 201, name: `${P} XMovie Online`, stream_icon: 'https://img.example.com/xm.jpg', container_extension: 'mp4', rating_5based: 4.2, category_id: '20' },
+        { stream_id: 202, name: `${P} XMovie Otra`, stream_icon: '', container_extension: 'mp4', rating_5based: 3.5, category_id: '21' },
+      ];
+      res.end(JSON.stringify(cid ? all.filter((x) => x.category_id === cid) : all));
+      return;
+    }
+    if (action === 'get_series_categories') {
+      res.end(JSON.stringify([{ category_id: '30', category_name: `${P} Xtream Series` }]));
+      return;
+    }
+    if (action === 'get_series') {
+      res.end(JSON.stringify([{ series_id: 500, name: `${P} XShow`, cover: 'https://img.example.com/xs.jpg', plot: 'Sinopsis Xtream', cast: 'Actor Uno, Actor Dos', genre: 'Drama, Sci-Fi', releaseDate: '2025-05-01', rating: '8.7', category_id: '30' }]));
+      return;
+    }
+    if (action === 'get_series_info') {
+      res.end(JSON.stringify({
+        info: { name: `${P} XShow`, cover: 'https://img.example.com/xs.jpg', plot: 'Sinopsis Xtream', cast: 'Actor Uno, Actor Dos', genre: 'Drama, Sci-Fi', releaseDate: '2025-05-01', rating: '8.7' },
+        episodes: {
+          1: [
+            { id: '301', episode_num: 1, season: 1, title: 'Piloto', container_extension: 'mp4' },
+            { id: '302', episode_num: 2, season: 1, title: 'Segundo', container_extension: 'mp4' },
+          ],
+        },
+      }));
+      return;
+    }
+  }
+  res.writeHead(404); res.end('nope');
+});
+
+await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+const MOCK_URL = `http://127.0.0.1:${mockServer.address().port}`;
+
+await step('Verificador online: prueba individual, bloquea caídos al crear y omite caídos en M3U', async () => {
+  const okM3u = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { sourceUrl: `${MOCK_URL}/live/ok.m3u8` } });
+  assert.equal(okM3u.status, 200); assert.equal(okM3u.body.online, true);
+
+  const okMp4 = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { sourceUrl: `${MOCK_URL}/movie/ok.mp4` } });
+  assert.equal(okMp4.status, 200); assert.equal(okMp4.body.online, true);
+
+  const dead = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { sourceUrl: `${MOCK_URL}/live/dead.m3u8` } });
+  assert.equal(dead.status, 200); assert.equal(dead.body.online, false); assert.equal(dead.body.status, 404);
+
+  const htmlFake = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { sourceUrl: `${MOCK_URL}/live/html.m3u8` } });
+  assert.equal(htmlFake.status, 200); assert.equal(htmlFake.body.online, false);
+
+  // Alta individual con verifyOnline=true rechaza caído (422) y acepta online (200)
+  const rej = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'live', title: `${P} Canal Caido`, sourceUrl: `${MOCK_URL}/live/dead.m3u8`, categoryName: `${P} Verif`, verifyOnline: true },
+  });
+  assert.equal(rej.status, 422); assert.equal(rej.body.error, 'stream_offline');
+
+  const acc = await call('POST', '/api/owner/catalog/items', {
+    token: owner,
+    body: { type: 'live', title: `${P} Canal Vivo`, sourceUrl: `${MOCK_URL}/live/ok.m3u8`, categoryName: `${P} Verif`, verifyOnline: true },
+  });
+  assert.equal(acc.status, 200, JSON.stringify(acc.body)); assert.equal(acc.body.onlineCheck.online, true);
+
+  // Verificar por itemId un contenido ya cargado
+  const byId = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { itemId: acc.body.id } });
+  assert.equal(byId.status, 200); assert.equal(byId.body.online, true);
+
+  // Import M3U con verifyOnline=true: 1 online entra, 2 caídos (404 y HTML) se omiten
+  const m3uMix = `#EXTM3U
+#EXTINF:-1,Peli Viva ${P}
+${MOCK_URL}/movie/ok.mp4
+#EXTINF:-1,Peli Caida 404
+${MOCK_URL}/live/dead.m3u8
+#EXTINF:-1,Peli HTML Falsa
+${MOCK_URL}/live/html.m3u8`;
+  const imp = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: m3uMix, defaultType: 'movie', categoryName: `${P} VerifPelis`, forceCategory: true, verifyOnline: true, skipDuplicates: true },
+  });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  assert.equal(imp.body.inserted, 1);
+  assert.equal(imp.body.offline, 2);
+  assert.equal(imp.body.offlineSamples.length, 2);
+
+  await call('DELETE', `/api/owner/catalog/categories/${acc.body.category_id}`, { token: owner });
+  const cats = (await call('GET', '/api/owner/catalog/categories', { token: owner })).body;
+  const vp = cats.find((c) => c.name === `${P} VerifPelis`);
+  if (vp) await call('DELETE', `/api/owner/catalog/categories/${vp.id}`, { token: owner });
+});
+
+await step('Xtream Codes: inspect, credenciales malas, import TV/Películas/Series con verificador online sin filtrar credenciales', async () => {
+  const badAuth = await call('POST', '/api/owner/catalog/xtream/inspect', {
+    token: owner,
+    body: { serverUrl: MOCK_URL, username: 'xuser', password: 'wrong', type: 'live' },
+  });
+  assert.equal(badAuth.status, 401);
+
+  const insp = await call('POST', '/api/owner/catalog/xtream/inspect', {
+    token: owner,
+    body: { serverUrl: MOCK_URL, username: 'xuser', password: 'xpass', type: 'movie' },
+  });
+  assert.equal(insp.status, 200, JSON.stringify(insp.body));
+  assert.equal(insp.body.account.status, 'Active');
+  assert.equal(insp.body.categories.length, 2);
+
+  // Import TV en vivo con verifyOnline=true: 101 online entra, 102 caído (404) se omite
+  const impLive = await call('POST', '/api/owner/catalog/xtream/import', {
+    token: owner,
+    body: { serverUrl: MOCK_URL, username: 'xuser', password: 'xpass', type: 'live', liveFormat: 'm3u8', verifyOnline: true, skipDuplicates: true },
+  });
+  assert.equal(impLive.status, 200, JSON.stringify(impLive.body));
+  assert.equal(impLive.body.inserted, 1);
+  assert.equal(impLive.body.offline, 1);
+
+  // Import Películas filtrando solo categoría 20
+  const impVod = await call('POST', '/api/owner/catalog/xtream/import', {
+    token: owner,
+    body: { serverUrl: MOCK_URL, username: 'xuser', password: 'xpass', type: 'movie', xtreamCategoryId: '20', verifyOnline: true, skipDuplicates: true },
+  });
+  assert.equal(impVod.status, 200, JSON.stringify(impVod.body));
+  assert.equal(impVod.body.inserted, 1);
+
+  // Import Series: crea 2 episodios con sinopsis, reparto y año desde Xtream
+  const impSer = await call('POST', '/api/owner/catalog/xtream/import', {
+    token: owner,
+    body: { serverUrl: MOCK_URL, username: 'xuser', password: 'xpass', type: 'series', verifyOnline: true, skipDuplicates: true },
+  });
+  assert.equal(impSer.status, 200, JSON.stringify(impSer.body));
+  assert.equal(impSer.body.inserted, 2);
+
+  // Verificar que los clientes ven la serie con metadatos y NUNCA ven xpass/source_url
+  const devTok = (await call('POST', '/api/device/login', { body: { username: `${P}mes`, password: 'tele2024', fingerprint: 'dev-xtream-check' } })).body.token;
+  const serCat = await call('GET', '/api/catalog?type=series', { token: devTok });
+  assert.equal(serCat.status, 200);
+  const raw = JSON.stringify(serCat.body);
+  assert.ok(raw.includes(`${P} XShow`) && raw.includes('Sinopsis Xtream') && raw.includes('Actor Uno'));
+  assert.ok(!raw.includes('xpass') && !raw.includes('source_url'), 'nunca deben exponerse credenciales Xtream al cliente');
+
+  // Limpiar categorías Xtream de prueba
+  const cats = (await call('GET', '/api/owner/catalog/categories', { token: owner })).body;
+  for (const name of [`${P} Xtream TV`, `${P} Xtream Accion`, `${P} Xtream Series`]) {
+    const c = cats.find((x) => x.name === name);
+    if (c) await call('DELETE', `/api/owner/catalog/categories/${c.id}`, { token: owner });
+  }
+});
+
+mockServer.close();
 console.log(`\n${passed} pruebas OK`);
 await pool.end();
+redis.disconnect();

@@ -26,10 +26,21 @@ const RSTATUS = { active: ['Activo', 'ok'], paused: ['Pausado', 'warn'], blocked
 const TYPES = { live: 'TV en vivo', movie: 'Películas', series: 'Series' };
 
 // ---------- Estado y API ----------
+// Purgar cualquier sesión guardada previamente en localStorage (no confiar en el navegador para autologin)
+try {
+  localStorage.removeItem('panel.token');
+  localStorage.removeItem('panel.role');
+  localStorage.removeItem('panel.user');
+} catch { /* sin acceso a storage */ }
+
+const DEFAULT_IDLE_MS = 10 * 60 * 1000;
 const S = {
-  token: localStorage.getItem('panel.token'),
-  role: localStorage.getItem('panel.role'),
-  user: JSON.parse(localStorage.getItem('panel.user') || 'null'),
+  token: sessionStorage.getItem('panel.token'),
+  role: sessionStorage.getItem('panel.role'),
+  user: JSON.parse(sessionStorage.getItem('panel.user') || 'null'),
+  idleMs: Number(sessionStorage.getItem('panel.idleMs')) || DEFAULT_IDLE_MS,
+  lastActivity: Number(sessionStorage.getItem('panel.lastActivity')) || 0,
+  lastPing: Date.now(),
   me: null, settings: null, resellers: null,
 };
 
@@ -41,8 +52,13 @@ async function api(method, path, body) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* sin cuerpo */ }
-  if (res.status === 401 && S.token) { logout(); throw new Error(data?.message || 'La sesión venció, ingresá de nuevo'); }
+  if (res.status === 401 && S.token) {
+    const msg = data?.message || 'Tu sesión venció o se cerró por inactividad. Ingresá de nuevo.';
+    logout(msg, { remote: false });
+    throw new Error(msg);
+  }
   if (!res.ok) throw new Error(data?.message || `Error ${res.status}`);
+  if (S.token) S.lastPing = Date.now();
   return data;
 }
 const GET = (p) => api('GET', p);
@@ -162,19 +178,94 @@ ACT.logout = () => logout();
 ACT.go = (d) => { location.hash = d.href; };
 ACT.tab = (d) => { const p = parseHash(); p.q[d.key] = d.val; location.hash = buildHash(p.route, p.q); };
 
-// ---------- Login / sesión ----------
+// ---------- Login / sesión e inactividad (10 min) ----------
+function setLoginNotice(msg) {
+  const el = $('#loginNotice');
+  if (!el) return;
+  if (msg) { el.textContent = msg; el.classList.remove('hidden'); }
+  else { el.textContent = ''; el.classList.add('hidden'); }
+}
+function clearLoginInputs() {
+  const u = $('#lu'), p = $('#lp');
+  if (u) u.value = '';
+  if (p) p.value = '';
+}
+function touchActivity() {
+  if (!S.token) return;
+  const now = Date.now();
+  if (now - S.lastActivity < 1000) return;
+  S.lastActivity = now;
+  try { sessionStorage.setItem('panel.lastActivity', String(now)); } catch { /* noop */ }
+}
+let idleTimer = null;
+let pingInFlight = false;
+function checkIdle() {
+  if (!S.token) return false;
+  const stored = Number(sessionStorage.getItem('panel.lastActivity') || 0);
+  const last = stored || S.lastActivity || 0;
+  if (!last || Date.now() - last >= S.idleMs) {
+    const mins = Math.max(1, Math.round(S.idleMs / 60000));
+    logout(`Tu sesión se cerró automáticamente por ${mins} minutos de inactividad.`, { notify: true });
+    return true;
+  }
+  const pingEvery = Math.min(180000, Math.max(15000, Math.floor(S.idleMs / 2)));
+  if (!pingInFlight && last > S.lastPing && Date.now() - S.lastPing >= pingEvery) {
+    pingInFlight = true;
+    POST('/api/staff/ping').catch(() => {}).finally(() => { pingInFlight = false; });
+  }
+  return false;
+}
+function startIdleMonitor() {
+  if (idleTimer) clearInterval(idleTimer);
+  idleTimer = setInterval(checkIdle, 5000);
+}
+function stopIdleMonitor() {
+  if (idleTimer) { clearInterval(idleTimer); idleTimer = null; }
+}
+['pointerdown', 'keydown', 'mousemove', 'scroll', 'touchstart', 'click'].forEach((ev) => {
+  window.addEventListener(ev, touchActivity, { passive: true });
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIdle(); });
+window.addEventListener('focus', () => checkIdle());
+
 FORM.login = async (d) => {
   const r = await POST('/api/staff/login', { username: d.username, password: d.password });
-  S.token = r.token; S.role = r.role; S.user = r.user;
-  localStorage.setItem('panel.token', r.token); localStorage.setItem('panel.role', r.role); localStorage.setItem('panel.user', JSON.stringify(r.user));
+  const now = Date.now();
+  const idleMs = Math.max(5000, Number(r.idleTimeoutSeconds || 600) * 1000);
+  S.token = r.token; S.role = r.role; S.user = r.user; S.idleMs = idleMs; S.lastActivity = now; S.lastPing = now;
+  sessionStorage.setItem('panel.token', r.token);
+  sessionStorage.setItem('panel.role', r.role);
+  sessionStorage.setItem('panel.user', JSON.stringify(r.user));
+  sessionStorage.setItem('panel.idleMs', String(idleMs));
+  sessionStorage.setItem('panel.lastActivity', String(now));
+  setLoginNotice('');
+  clearLoginInputs();
   location.hash = '#/inicio';
   await boot();
 };
-function logout() {
+function logout(reason = '', { notify = false, remote = true } = {}) {
+  const prevToken = S.token;
+  stopIdleMonitor();
   S.token = S.role = S.user = S.me = S.settings = S.resellers = null;
-  localStorage.removeItem('panel.token'); localStorage.removeItem('panel.role'); localStorage.removeItem('panel.user');
+  S.lastActivity = 0;
+  try {
+    sessionStorage.removeItem('panel.token');
+    sessionStorage.removeItem('panel.role');
+    sessionStorage.removeItem('panel.user');
+    sessionStorage.removeItem('panel.lastActivity');
+    sessionStorage.removeItem('panel.idleMs');
+    localStorage.removeItem('panel.token');
+    localStorage.removeItem('panel.role');
+    localStorage.removeItem('panel.user');
+  } catch { /* noop */ }
+  if (remote && prevToken) {
+    fetch('/api/staff/logout', { method: 'POST', headers: { authorization: `Bearer ${prevToken}` } }).catch(() => {});
+  }
   closeModal();
+  clearLoginInputs();
+  setLoginNotice(reason);
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
+  if (notify && reason) toast(reason, 'bad');
 }
 
 // ---------- Rutas ----------
@@ -199,7 +290,7 @@ function renderNav(active) {
     `<a href="#/${r}" class="${r === active ? 'on' : ''}"><span class="i">${i}</span><span>${l}</span>${r === 'transferencias' && pendingBadge ? `<span class="badge count">${pendingBadge}</span>` : ''}</a>`).join('');
 }
 async function render() {
-  if (!S.token) return;
+  if (!S.token || checkIdle()) return;
   const { route, q } = parseHash();
   const view = VIEWS[S.role]?.[route] ? route : 'inicio';
   renderNav(view);
@@ -211,7 +302,8 @@ ACT.reload = () => render();
 window.addEventListener('hashchange', () => { closeModal(); window.scrollTo(0, 0); render(); });
 
 async function boot() {
-  if (!S.token) { logout(); return; }
+  if (!S.token) { logout('', { remote: false }); return; }
+  if (checkIdle()) return;
   try {
     if (isOwner()) {
       S.me = await GET('/api/owner/me');
@@ -220,13 +312,16 @@ async function boot() {
     } else {
       S.me = await GET('/api/reseller/me');
     }
-  } catch (err) { if (S.token) toast(err.message, 'bad'); if (!S.me) { logout(); return; } }
+  } catch (err) { if (S.token) toast(err.message, 'bad'); if (!S.me) { logout('', { remote: false }); return; } }
   const brand = S.settings?.brand_name || 'AstralTV';
   document.title = `${brand} · Panel`;
   $('#brandName').textContent = brand;
   const who = `${isOwner() ? 'Administrador' : 'Revendedor'} · ${S.me.username}`;
   $('#whoami').textContent = who; $('#mWho').textContent = who;
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  S.lastActivity = Date.now();
+  try { sessionStorage.setItem('panel.lastActivity', String(S.lastActivity)); } catch { /* noop */ }
+  startIdleMonitor();
   await render();
 }
 
@@ -761,12 +856,27 @@ async function ownerContent(el, q) {
   const page = Math.min(Math.max(Number(q.p) || 1, 1), totalPages);
   const pageItems = items.slice((page - 1) * CONTENT_PAGE_SIZE, page * CONTENT_PAGE_SIZE);
 
+  const rep = window.__lastImportReport;
+  const reportHtml = rep ? `<div class="card" id="importReport" style="border-color:var(--accent)">
+      <div class="top" style="margin-bottom:6px">
+        <h3 style="margin:0;flex:1">📊 Resultado de la última importación</h3>
+        <button class="btn sm shrink" type="button" data-act="dismissImportReport">Cerrar</button>
+      </div>
+      <p class="small" style="margin:0 0 6px">
+        <b>${rep.inserted}</b> nuevos · <b>${rep.updated}</b> actualizados${rep.skipped ? ` · <b>${rep.skipped}</b> duplicados omitidos` : ''}${rep.offline ? ` · <span class="badge bad">${rep.offline} caídos omitidos</span>` : ''}${rep.onlineChecked ? ` <span class="muted">(${rep.onlineChecked} enlaces verificados online)</span>` : ''}
+      </p>
+      ${rep.offlineSamples?.length ? `<details open><summary class="small muted" style="cursor:pointer">Ver contenidos caídos omitidos (${rep.offlineSamples.length}${rep.offline > rep.offlineSamples.length ? ` de ${rep.offline}` : ''})</summary>
+        <ul class="small muted" style="margin:6px 0 0;padding-left:18px">${rep.offlineSamples.map((x) => `<li><b>${esc(x.title)}</b> — ${esc(x.reason)}</li>`).join('')}</ul>
+      </details>` : ''}
+    </div>` : '';
+
   el.innerHTML = `<div class="top"><h2>Contenido</h2>
       <div class="row-acts shrink">
         <button class="btn primary" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button>
         ${hasAnything ? '<button class="btn" data-act="enrichCatalogModal">✨ Portadas TMDB</button>' : ''}
         ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
       </div></div>
+    ${reportHtml}
 
     <div class="card" id="itemsCard">
       <div class="top" style="margin-bottom:10px">
@@ -805,6 +915,7 @@ async function ownerContent(el, q) {
           <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
           <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
           <td data-l="Acciones"><span class="row-acts">
+            <button class="btn sm" data-act="checkItemOnline" data-id="${i.id}" data-title="${esc(i.title)}" title="Verificar si este stream está online">📡 Probar</button>
             ${i.type !== 'live' ? `<button class="btn sm" data-act="enrichItem" data-id="${i.id}" title="Buscar portada, sinopsis y reparto en TMDB">✨ TMDB</button>` : ''}
             <button class="btn sm" data-act="moveItemsModal" data-id="${i.id}" title="Mover a otra categoría">📂 Mover</button>
             <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
@@ -853,8 +964,41 @@ async function ownerContent(el, q) {
         <input name="categoryName" maxlength="120" placeholder="Ej: Deportes HD, Cine 24/7, Terror…">
       </div>
       <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados (si ya existe el canal, película o capítulo en el sistema, no cargarlo)</label>
+      <label class="check"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar si están online antes de agregar (omite canales, películas o series caídos)</label>
       <label class="check"><input type="checkbox" name="autoDetect"> Detectar tipo automáticamente por URL (puede mezclar TV, Películas y Series)</label>
-      <button class="btn primary block" type="submit">Importar</button></form>`;
+      <button class="btn primary block" type="submit">Importar</button></form>
+
+    <form class="card" data-form="importXtream" data-live="importXtream" data-cur-type="live" id="xtreamForm">
+      <h3>🔌 Importar lista Xtream Codes</h3>
+      <p class="small muted">Conectá un servidor Xtream (URL, usuario y clave) para importar TV en vivo, Películas o Series manteniendo las secciones separadas. Las credenciales nunca se muestran a los clientes.</p>
+      <label>URL del servidor Xtream</label>
+      <input name="serverUrl" type="url" required placeholder="http://servidor.com:8080" autocomplete="off">
+      <div class="row">
+        <div><label>Usuario</label><input name="username" required autocomplete="off" autocapitalize="none" placeholder="Usuario Xtream"></div>
+        <div><label>Clave</label><input name="password" type="password" required autocomplete="new-password" placeholder="Clave Xtream"></div>
+      </div>
+      <div class="row" style="align-items:end">
+        <div><label>Sección a importar</label>${select('type', Object.entries(TYPES), 'live')}</div>
+        <div data-xtype="live"><label>Formato TV en vivo</label>${select('liveFormat', [['m3u8', 'HLS (.m3u8 · recomendado)'], ['ts', 'MPEG-TS (.ts)']], 'm3u8')}</div>
+        <div><button class="btn shrink" type="button" id="xtreamInspectBtn">🔍 Conectar y ver categorías</button></div>
+      </div>
+      <div id="xtreamInfoMsg" class="hint hidden"></div>
+      <div id="xtreamCatFilterWrap" class="hidden">
+        <label>Filtrar categoría del servidor Xtream (opcional)</label>
+        <select name="xtreamCategoryId" id="xtreamCatFilter"><option value="">Todas las categorías de esta sección</option></select>
+      </div>
+      <div class="row">
+        <div><label>Categoría destino en AstralTV</label><select name="importCat" id="xtreamDestCatSel">${importCatOptionsHtml('live')}</select></div>
+        <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta lo que no venga)']], 'merge')}</div>
+      </div>
+      <div id="xtreamNewCatWrap" class="hidden">
+        <label>Nombre de la categoría nueva</label>
+        <input name="categoryName" maxlength="120" placeholder="Ej: Deportes Xtream, Cine HD…">
+      </div>
+      <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados (si ya existe el canal, película o capítulo en el sistema, no cargarlo)</label>
+      <label class="check"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar si están online antes de agregar (omite canales, películas o series caídos)</label>
+      <button class="btn primary block" type="submit">🔌 Importar desde Xtream</button>
+    </form>`;
 
   $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
   const syncBulk = () => {
@@ -895,12 +1039,46 @@ async function ownerContent(el, q) {
   $$('[data-cat-order]').forEach((inp) => inp.addEventListener('change', async () => {
     try { await PATCH(`/api/owner/catalog/categories/${inp.dataset.catOrder}`, { sortOrder: Number(inp.value) || 0 }); toast('Orden guardado ✔', 'ok'); } catch (err) { toast(err.message, 'bad'); }
   }));
+  const xForm = $('#xtreamForm', el);
+  if (xForm) {
+    LIVE.importXtream(xForm);
+    $('#xtreamInspectBtn', xForm)?.addEventListener('click', async () => {
+      const d = formData(xForm);
+      const msg = $('#xtreamInfoMsg', xForm);
+      const btn = $('#xtreamInspectBtn', xForm);
+      if (!d.serverUrl || !d.username || !d.password) {
+        msg.textContent = 'Completá servidor, usuario y clave Xtream primero.';
+        msg.className = 'hint';
+        return;
+      }
+      btn.disabled = true;
+      msg.textContent = 'Conectando con el servidor Xtream…';
+      msg.className = 'hint';
+      try {
+        const r = await POST('/api/owner/catalog/xtream/inspect', {
+          serverUrl: d.serverUrl, username: d.username, password: d.password, type: d.type,
+        });
+        const exp = r.account?.expDate ? ` · Vence ${fmtDay(r.account.expDate)}` : '';
+        const cons = r.account?.maxConnections ? ` · Máx. ${r.account.maxConnections} con.` : '';
+        msg.innerHTML = `<span class="badge ok">✔ Conectado</span> Estado: <b>${esc(r.account?.status || 'Activo')}</b>${exp}${cons} · <b>${r.categories.length}</b> categorías de ${TYPES[r.type]}.`;
+        const sel = $('#xtreamCatFilter', xForm);
+        sel.innerHTML = [['', `Todas las categorías de ${TYPES[r.type]} (${r.categories.length})`], ...r.categories.map((c) => [c.id, c.name])]
+          .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+        $('#xtreamCatFilterWrap', xForm).classList.remove('hidden');
+      } catch (err) {
+        msg.innerHTML = `<span class="badge bad">❌ Error</span> ${esc(err.message)}`;
+        $('#xtreamCatFilterWrap', xForm).classList.add('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
 }
 
 function importCatOptionsHtml(type) {
   const list = (window.__cats || []).filter((c) => c.type === type);
   return [
-    ['__m3u__', 'Usar las categorías que trae la lista M3U'],
+    ['__m3u__', 'Usar las categorías que trae la lista'],
     ...list.map((c) => [c.id, `Guardar todo en: ${c.name}`]),
     ['__new__', '➕ Crear categoría nueva para toda la lista…'],
   ].map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
@@ -943,7 +1121,11 @@ ACT.itemForm = (d) => {
       <label>Nombre</label>
       <input name="title" required maxlength="300" value="${esc(it.title)}" placeholder="Ej: ESPN HD">
       <label>URL del stream</label>
-      <input name="sourceUrl" type="url" required value="${esc(it.source_url)}" placeholder="https://.../canal.m3u8">
+      <div class="row" style="align-items:center">
+        <input name="sourceUrl" type="url" required value="${esc(it.source_url)}" placeholder="https://.../canal.m3u8">
+        <button class="btn sm shrink" type="button" id="checkOnlineBtn">📡 Probar online</button>
+      </div>
+      <div id="onlineCheckMsg" class="hint hidden"></div>
       <div class="hint">Enlace directo (.m3u8, .ts, .mp4). Nunca se muestra a los clientes.</div>
       <label>Categoría</label>
       <select name="categoryId" id="itemCatSel">${cats.html}</select>
@@ -979,7 +1161,8 @@ ACT.itemForm = (d) => {
         <label class="check" style="margin:0"><input type="checkbox" name="skipDuplicates" checked> Omitir si ya existe un canal o título igual</label>
         <button class="btn sm shrink" type="button" id="checkDupBtn">🔍 Verificar si ya existe</button>
       </div>
-      <div id="dupCheckMsg" class="hint hidden"></div>` : ''}
+      <div id="dupCheckMsg" class="hint hidden"></div>
+      <label class="check" style="margin-top:6px"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar que esté online antes de agregar</label>` : ''}
       <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Opciones avanzadas (TVG ID, orden)</summary>
         <div class="row">
           <div><label>TVG ID (opcional)</label><input name="tvgId" maxlength="120" value="${esc(it.tvg_id || '')}"></div>
@@ -993,6 +1176,26 @@ ACT.itemForm = (d) => {
   const prevImg = $('#itemLogoPrev img', form);
   prevImg.addEventListener('error', () => $('#itemLogoPrev', form).classList.add('hidden'));
   form.elements.logoUrl.addEventListener('input', () => updateLogoPreview(form));
+  $('#checkOnlineBtn', form)?.addEventListener('click', async () => {
+    const url = form.elements.sourceUrl.value.trim();
+    const msg = $('#onlineCheckMsg', form);
+    const btn = $('#checkOnlineBtn', form);
+    if (!url) { msg.textContent = 'Pegá la URL del stream primero.'; msg.className = 'hint'; return; }
+    btn.disabled = true;
+    msg.textContent = 'Probando conexión con el stream…'; msg.className = 'hint';
+    try {
+      const r = await POST('/api/owner/catalog/check-online', { sourceUrl: url });
+      if (r.online) {
+        msg.innerHTML = `<span class="badge ok">✔ Online</span> Respondió HTTP ${r.status} en ${r.latencyMs} ms.`;
+      } else {
+        msg.innerHTML = `<span class="badge bad">❌ Caído</span> ${esc(r.reason || 'Sin respuesta')}${r.latencyMs ? ` (${r.latencyMs} ms)` : ''}.`;
+      }
+    } catch (err) {
+      msg.innerHTML = `<span class="badge bad">❌ Error</span> ${esc(err.message)}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('#checkDupBtn', form)?.addEventListener('click', async () => {
     const d = formData(form);
     const msg = $('#dupCheckMsg', form);
@@ -1047,7 +1250,7 @@ FORM.item = async (d) => {
     tvgId: d.tvgId || null,
     featured: d.featured,
     hidden: d.hidden,
-    ...(!d.id ? { skipDuplicates: Boolean(d.skipDuplicates) } : {}),
+    ...(!d.id ? { skipDuplicates: Boolean(d.skipDuplicates), verifyOnline: Boolean(d.verifyOnline) } : {}),
   };
   if (d.sortOrder !== '' && d.sortOrder !== undefined) body.sortOrder = Number(d.sortOrder);
   if (d.categoryId && d.categoryId !== '__new__') body.categoryId = d.categoryId;
@@ -1242,7 +1445,10 @@ LIVE.importM3U = (f) => {
   if (f.elements.categoryName) f.elements.categoryName.required = Boolean(isNew);
 };
 FORM.importM3U = async (d, f) => {
-  const body = { mode: d.mode, defaultType: d.defaultType, strictType: !d.autoDetect, skipDuplicates: Boolean(d.skipDuplicates) };
+  const body = {
+    mode: d.mode, defaultType: d.defaultType, strictType: !d.autoDetect,
+    skipDuplicates: Boolean(d.skipDuplicates), verifyOnline: Boolean(d.verifyOnline),
+  };
   if (d.importCat === '__new__') {
     if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
     body.categoryName = d.categoryName;
@@ -1259,10 +1465,64 @@ FORM.importM3U = async (d, f) => {
   } else if (d.src === 'url') { if (!d.m3uUrl) throw new Error('Poné la URL'); body.m3uUrl = d.m3uUrl; }
   else { if (!d.m3uText) throw new Error('Pegá la lista'); body.m3uText = f.elements.m3uText.value; }
   if (d.mode === 'replace' && !confirm('Modo reemplazar: lo que no venga en esta lista queda oculto. ¿Seguir?')) return;
-  toast('Importando… puede tardar si la lista es grande');
+  toast(body.verifyOnline ? 'Verificando enlaces online e importando… puede tardar unos segundos' : 'Importando… puede tardar si la lista es grande');
   const r = await POST('/api/owner/catalog/import', body);
-  toast(`Importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.skipped ? `, ${r.skipped} omitidas (duplicadas)` : ''}${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
+  window.__lastImportReport = (r.offline > 0 || r.onlineChecked > 0) ? r : null;
+  toast(`Importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.skipped ? `, ${r.skipped} duplicadas` : ''}${r.offline ? `, ${r.offline} caídas omitidas` : ''}${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
   render();
+};
+
+LIVE.importXtream = (f) => {
+  const d = formData(f);
+  $$('[data-xtype]', f).forEach((x) => x.classList.toggle('hidden', x.dataset.xtype !== d.type));
+  const sel = $('#xtreamDestCatSel', f);
+  if (sel && d.type !== f.dataset.curType) {
+    f.dataset.curType = d.type;
+    sel.innerHTML = importCatOptionsHtml(d.type);
+    sel.value = '__m3u__';
+    $('#xtreamCatFilterWrap', f)?.classList.add('hidden');
+    const xf = $('#xtreamCatFilter', f);
+    if (xf) xf.innerHTML = '<option value="">Todas las categorías de esta sección</option>';
+  }
+  const isNew = sel?.value === '__new__';
+  $('#xtreamNewCatWrap', f)?.classList.toggle('hidden', !isNew);
+  if (f.elements.categoryName) f.elements.categoryName.required = Boolean(isNew);
+};
+
+FORM.importXtream = async (d) => {
+  const body = {
+    serverUrl: d.serverUrl,
+    username: d.username,
+    password: d.password,
+    type: d.type,
+    liveFormat: d.liveFormat || 'm3u8',
+    xtreamCategoryId: d.xtreamCategoryId || null,
+    mode: d.mode,
+    skipDuplicates: Boolean(d.skipDuplicates),
+    verifyOnline: Boolean(d.verifyOnline),
+  };
+  if (d.importCat === '__new__') {
+    if (!d.categoryName) throw new Error('Escribí el nombre de la categoría nueva');
+    body.categoryName = d.categoryName;
+    body.forceCategory = true;
+  } else if (d.importCat && d.importCat !== '__m3u__') {
+    body.categoryId = d.importCat;
+    body.forceCategory = true;
+  }
+  if (d.mode === 'replace' && !confirm('Modo reemplazar: lo que no venga en esta lista queda oculto. ¿Seguir?')) return;
+  toast(body.verifyOnline ? 'Conectando a Xtream y verificando enlaces online…' : 'Importando lista desde Xtream…');
+  const r = await POST('/api/owner/catalog/xtream/import', body);
+  window.__lastImportReport = (r.offline > 0 || r.onlineChecked > 0) ? r : null;
+  toast(`Xtream importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.skipped ? `, ${r.skipped} duplicadas` : ''}${r.offline ? `, ${r.offline} caídas omitidas` : ''}${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
+  render();
+};
+
+ACT.dismissImportReport = () => { window.__lastImportReport = null; $('#importReport')?.remove(); };
+ACT.checkItemOnline = async (d) => {
+  toast(`Probando "${d.title}"…`);
+  const r = await POST('/api/owner/catalog/check-online', { itemId: d.id });
+  if (r.online) toast(`✔ "${d.title}" está ONLINE (HTTP ${r.status} · ${r.latencyMs} ms)`, 'ok');
+  else toast(`❌ "${d.title}" está CAÍDO: ${r.reason || 'Sin respuesta'}`, 'bad');
 };
 ACT.toggleCat = async (d) => { await PATCH(`/api/owner/catalog/categories/${d.id}`, { hidden: d.hidden !== 'true' }); render(); };
 ACT.toggleItem = async (d) => { await PATCH(`/api/owner/catalog/items/${d.id}`, { [d.field]: d.val === 'true' }); render(); };
