@@ -6,27 +6,29 @@
   <meta name="theme-color" content="#000000">
   <meta name="robots" content="noindex">
   <title>AstralTV · Panel</title>
-  <link rel="icon" href="logo.png?v=20261208-13" type="image/png">
-  <link rel="apple-touch-icon" href="logo.png?v=20261208-13">
-  <link rel="manifest" href="manifest.webmanifest?v=20261208-13">
-  <link rel="stylesheet" href="styles.css?v=20261208-13">
+  <link rel="icon" href="logo.png?v=20261209-14" type="image/png">
+  <link rel="apple-touch-icon" href="logo.png?v=20261209-14">
+  <link rel="manifest" href="manifest.webmanifest?v=20261209-14">
+  <link rel="stylesheet" href="styles.css?v=20261209-14">
 </head>
 <body>
   <section id="login" class="login hidden">
-    <form data-form="login" autocomplete="on">
-      <div class="login-head"><h1 class="brand-row"><img class="brand-logo" src="logo.png?v=20261208-13" alt="AstralTV"><span id="loginBrand">AstralTV</span></h1><button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button></div>
+    <form data-form="login" autocomplete="off">
+      <div class="login-head"><h1 class="brand-row"><img class="brand-logo" src="logo.png?v=20261209-14" alt="AstralTV"><span id="loginBrand">AstralTV</span></h1><button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button></div>
       <p>Ingresá con tu usuario de administrador o revendedor.</p>
+      <div id="loginNotice" class="hint hidden" style="margin:0 0 12px;color:var(--warn)"></div>
       <label for="lu">Usuario</label>
-      <input id="lu" name="username" autocomplete="username" autocapitalize="none" required>
+      <input id="lu" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
       <label for="lp">Clave</label>
-      <input id="lp" name="password" type="password" autocomplete="current-password" required>
+      <input id="lp" name="password" type="password" autocomplete="new-password" required>
       <button class="btn primary block" type="submit">Ingresar</button>
+      <p class="small muted" style="margin:12px 0 0;text-align:center">Por seguridad la sesión se cierra tras 10 minutos de inactividad y no se guarda al cerrar el navegador.</p>
     </form>
   </section>
 
   <section id="app" class="app hidden">
     <aside class="side">
-      <div class="brand"><div class="brand-row"><img class="brand-logo" src="logo.png?v=20261208-13" alt="AstralTV"><span id="brandName">AstralTV</span></div><small id="whoami"></small></div>
+      <div class="brand"><div class="brand-row"><img class="brand-logo" src="logo.png?v=20261209-14" alt="AstralTV"><span id="brandName">AstralTV</span></div><small id="whoami"></small></div>
       <nav class="nav" id="nav"></nav>
       <div class="logout">
         <button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button>
@@ -44,6 +46,6 @@
     <div class="modal-body" id="modalBody"></div>
   </dialog>
   <div id="toast" class="hidden"></div>
-  <script type="module" src="app.js?v=20261208-13"></script>
+  <script type="module" src="app.js?v=20261209-14"></script>
 </body>
 </html>

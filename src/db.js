@@ -6,6 +6,7 @@ pg.types.setTypeParser(1700, (v) => (v === null ? null : Number(v)));
 pg.types.setTypeParser(20, (v) => (v === null ? null : Number(v)));
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10, idleTimeoutMillis: 30000 });
+pool.on('error', (err) => console.error('[pg] Error en cliente inactivo:', err.message));
 
 export const q = (text, params) => pool.query(text, params);
 

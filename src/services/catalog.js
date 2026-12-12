@@ -1,6 +1,7 @@
 import { q, tx } from '../db.js';
 import { HttpError } from '../errors.js';
 import { cleanTitleForSearch, scheduleAutoEnrich, scheduleAutoEnrichBatch } from './tmdb.js';
+import { checkStreamOnline, checkStreamsBatch, assertCheckBatchLimit } from './streamCheck.js';
 
 // Parser M3U/M3U8 extendido: #EXTINF:-1 tvg-id="" tvg-logo="" group-title="",Nombre
 export function parseM3U(text) {
@@ -131,27 +132,36 @@ export async function checkCatalogDuplicate({ type = 'live', title = '', sourceU
 }
 
 /**
- * Importa una lista (texto M3U o URL) y actualiza el catálogo central.
- *  mode 'merge'  : agrega nuevos y actualiza existentes (por URL de origen)
- *  mode 'replace': además OCULTA lo que ya no está en la lista (no borra progreso ni favoritos)
- *  strictType    : si true (por defecto), respeta estrictamente defaultType sin mezclar TV/Películas/Series
- *  skipDuplicates: si true, verifica por URL o título/capítulo y omite los que ya existen en el sistema
- *  categoryId / categoryName + forceCategory: permite asignar o crear categoría al importar
+ * Pipeline compartido de importación (usado por M3U y por Xtream Codes).
+ * Cada entrada acepta: { title, url, attrs?: { 'group-title', 'tvg-logo', 'tvg-id', type }, metadata?: object }.
  */
-export async function importM3U({
-  m3uText, m3uUrl, mode = 'merge', defaultType = 'live',
-  strictType = true, skipDuplicates = false, categoryId = null, categoryName = null, forceCategory = false,
-}) {
+export async function importCatalogEntries(entries, {
+  mode = 'merge', defaultType = 'live',
+  strictType = true, skipDuplicates = false, verifyOnline = false, categoryId = null, categoryName = null, forceCategory = false,
+} = {}) {
   if (!['merge', 'replace'].includes(mode)) throw new HttpError(400, 'invalid_mode', "mode: 'merge' o 'replace'");
   if (!['live', 'movie', 'series'].includes(defaultType)) throw new HttpError(400, 'invalid_type', 'defaultType: live, movie o series');
-  let text = m3uText;
-  if (!text && m3uUrl) {
-    const res = await fetch(m3uUrl, { signal: AbortSignal.timeout(60000) });
-    if (!res.ok) throw new HttpError(502, 'm3u_fetch_failed', `No se pudo descargar la lista (HTTP ${res.status})`);
-    text = await res.text();
+  if (!Array.isArray(entries) || !entries.length) throw new HttpError(400, 'empty_m3u', 'La lista no tiene canales válidos');
+
+  // Verificar online ANTES de abrir la transacción SQL para no retener conexiones de Postgres
+  let onlineMap = null;
+  if (verifyOnline) {
+    const preDup = skipDuplicates ? await buildDuplicateIndex({ query: q }) : null;
+    const urlsToCheck = [];
+    const seenUrls = new Set();
+    for (const e of entries) {
+      const attrs = e.attrs ?? {};
+      const type = strictType ? defaultType : guessType({ ...e, attrs }, defaultType);
+      const baseMeta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
+      const meta = type === 'series' ? { ...(seriesInfo(e.title) ?? {}), ...baseMeta } : baseMeta;
+      if (preDup && preDup.find(type, e.title, e.url, meta)) continue;
+      if (seenUrls.has(e.url)) continue;
+      seenUrls.add(e.url);
+      urlsToCheck.push(e.url);
+    }
+    assertCheckBatchLimit(urlsToCheck.length, 500);
+    onlineMap = await checkStreamsBatch(urlsToCheck, { concurrency: 12 });
   }
-  const entries = parseM3U(text);
-  if (!entries.length) throw new HttpError(400, 'empty_m3u', 'La lista no tiene canales válidos');
 
   return tx(async (c) => {
     let fixedCat = null;
@@ -165,11 +175,14 @@ export async function importM3U({
     const fallbackCatName = String(categoryName ?? '').trim().slice(0, 120) || null;
     const dupIdx = skipDuplicates ? await buildDuplicateIndex(c) : null;
     const catIds = new Map();
-    let inserted = 0, updated = 0, skipped = 0;
+    let inserted = 0, updated = 0, skipped = 0, offline = 0;
+    const offlineSamples = [];
     const seen = [];
     for (const [i, e] of entries.entries()) {
-      const type = fixedCat && forceCategory ? fixedCat.type : (strictType ? defaultType : guessType(e, defaultType));
-      const meta = type === 'series' ? (seriesInfo(e.title) ?? {}) : {};
+      const attrs = e.attrs ?? {};
+      const type = fixedCat && forceCategory ? fixedCat.type : (strictType ? defaultType : guessType({ ...e, attrs }, defaultType));
+      const baseMeta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
+      const meta = type === 'series' ? { ...(seriesInfo(e.title) ?? {}), ...baseMeta } : baseMeta;
       if (dupIdx) {
         const dup = dupIdx.find(type, e.title, e.url, meta);
         if (dup) {
@@ -178,15 +191,23 @@ export async function importM3U({
           continue;
         }
       }
+      if (onlineMap) {
+        const probe = onlineMap.get(e.url);
+        if (!probe?.online) {
+          offline++;
+          if (offlineSamples.length < 20) offlineSamples.push({ title: String(e.title ?? '').slice(0, 120), reason: probe?.reason || 'Offline' });
+          continue;
+        }
+      }
       let cid;
-      if (fixedCat && (forceCategory || !e.attrs['group-title'])) {
+      if (fixedCat && (forceCategory || !attrs['group-title'])) {
         if (fixedCat.type === type) {
           cid = fixedCat.id;
           catIds.set(`${type}|${fixedCat.name}`, fixedCat.id);
         }
       }
       if (!cid) {
-        const catName = (forceCategory && fallbackCatName ? fallbackCatName : (e.attrs['group-title'] || fallbackCatName || 'General')).slice(0, 120);
+        const catName = (forceCategory && fallbackCatName ? fallbackCatName : (attrs['group-title'] || fallbackCatName || 'General')).slice(0, 120);
         const ck = `${type}|${catName}`;
         if (!catIds.has(ck)) {
           const r = await c.query(
@@ -203,21 +224,50 @@ export async function importM3U({
              logo_url=coalesce(excluded.logo_url, catalog_items.logo_url), tvg_id=excluded.tvg_id,
              metadata=catalog_items.metadata || excluded.metadata, updated_at=now()
          returning (xmax = 0) as inserted, id`,
-        [cid, type, e.title.slice(0, 300), e.attrs['tvg-logo'] || null, e.url, e.attrs['tvg-id'] || null, i, JSON.stringify(meta)]);
+        [cid, type, String(e.title ?? 'Sin nombre').slice(0, 300), attrs['tvg-logo'] || null, e.url, attrs['tvg-id'] || null, i, JSON.stringify(meta)]);
       if (r.rows[0].inserted) inserted++; else updated++;
       seen.push(r.rows[0].id);
-      if (dupIdx) dupIdx.add({ id: r.rows[0].id, type, title: e.title.slice(0, 300), source_url: e.url, metadata: meta });
+      if (dupIdx) dupIdx.add({ id: r.rows[0].id, type, title: String(e.title ?? '').slice(0, 300), source_url: e.url, metadata: meta });
     }
     let hidden = 0;
     if (mode === 'replace') {
       const h = await c.query('update catalog_items set hidden=true, updated_at=now() where not (id = any($1::uuid[])) and not hidden', [seen]);
       hidden = h.rowCount;
     }
-    return { entries: entries.length, inserted, updated, skipped, hidden, categories: catIds.size };
+    return {
+      entries: entries.length, inserted, updated, skipped, offline,
+      onlineChecked: onlineMap ? onlineMap.size : 0, offlineSamples, hidden, categories: catIds.size,
+    };
   }).then((res) => {
     if ((defaultType === 'movie' || defaultType === 'series') && res.inserted > 0) scheduleAutoEnrichBatch(defaultType);
     return res;
   });
+}
+
+/**
+ * Importa una lista (texto M3U o URL) y actualiza el catálogo central.
+ *  mode 'merge'  : agrega nuevos y actualiza existentes (por URL de origen)
+ *  mode 'replace': además OCULTA lo que ya no está en la lista (no borra progreso ni favoritos)
+ *  strictType    : si true (por defecto), respeta estrictamente defaultType sin mezclar TV/Películas/Series
+ *  skipDuplicates: si true, verifica por URL o título/capítulo y omite los que ya existen en el sistema
+ *  verifyOnline  : si true, verifica cada enlace nuevo online antes de insertarlo y omite los caídos
+ *  categoryId / categoryName + forceCategory: permite asignar o crear categoría al importar
+ */
+export async function importM3U({
+  m3uText, m3uUrl, mode = 'merge', defaultType = 'live',
+  strictType = true, skipDuplicates = false, verifyOnline = false, categoryId = null, categoryName = null, forceCategory = false,
+}) {
+  if (!['merge', 'replace'].includes(mode)) throw new HttpError(400, 'invalid_mode', "mode: 'merge' o 'replace'");
+  if (!['live', 'movie', 'series'].includes(defaultType)) throw new HttpError(400, 'invalid_type', 'defaultType: live, movie o series');
+  let text = m3uText;
+  if (!text && m3uUrl) {
+    const res = await fetch(m3uUrl, { signal: AbortSignal.timeout(60000) });
+    if (!res.ok) throw new HttpError(502, 'm3u_fetch_failed', `No se pudo descargar la lista (HTTP ${res.status})`);
+    text = await res.text();
+  }
+  const entries = parseM3U(text);
+  if (!entries.length) throw new HttpError(400, 'empty_m3u', 'La lista no tiene canales válidos');
+  return importCatalogEntries(entries, { mode, defaultType, strictType, skipDuplicates, verifyOnline, categoryId, categoryName, forceCategory });
 }
 
 const VALID_TYPES = ['live', 'movie', 'series'];
@@ -311,6 +361,39 @@ export async function createCatalogItem(body = {}) {
   }
 
   const skipDuplicates = Boolean(body.skipDuplicates);
+  const verifyOnline = Boolean(body.verifyOnline);
+
+  if (skipDuplicates) {
+    const preIdx = await buildDuplicateIndex({ query: q });
+    const preFound = preIdx.find(type, title, sourceUrl, metadata);
+    if (preFound) {
+      return {
+        skipped: true,
+        duplicate: true,
+        reason: preFound.reason,
+        existing: {
+          id: preFound.match.id,
+          type: preFound.match.type,
+          title: preFound.match.title,
+          category_id: preFound.match.category_id,
+          category_name: preFound.match.category_name ?? null,
+        },
+      };
+    }
+  }
+
+  let onlineCheck = null;
+  if (verifyOnline) {
+    onlineCheck = await checkStreamOnline(sourceUrl);
+    if (!onlineCheck.online) {
+      throw new HttpError(
+        422,
+        'stream_offline',
+        `El stream no está online (${onlineCheck.reason}). No se agregó al catálogo.`,
+        { check: onlineCheck },
+      );
+    }
+  }
 
   return tx(async (c) => {
     if (skipDuplicates) {
@@ -341,7 +424,7 @@ export async function createCatalogItem(body = {}) {
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
         [categoryId, type, title, logoUrl, sourceUrl, tvgId, featured, hidden, order, JSON.stringify(metadata)]);
       const cat = (await c.query('select name from catalog_categories where id=$1', [categoryId])).rows[0];
-      return { ...r.rows[0], category_name: cat?.name ?? null };
+      return { ...r.rows[0], category_name: cat?.name ?? null, ...(onlineCheck ? { onlineCheck } : {}) };
     } catch (err) {
       if (err.code === '23505') throw new HttpError(409, 'source_url_taken', 'Ya existe un contenido con esa URL de origen');
       throw err;
@@ -352,6 +435,28 @@ export async function createCatalogItem(body = {}) {
     }
     return created;
   });
+}
+
+/** Verifica si un stream (por URL o por ID de un contenido ya cargado) está online. */
+export async function checkCatalogOnline(body = {}) {
+  if (body.itemId) {
+    let r;
+    try { r = await q('select id, title, type, source_url from catalog_items where id=$1', [body.itemId]); }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'item_not_found', 'Contenido no encontrado'); throw err; }
+    const row = r.rows[0];
+    if (!row) throw new HttpError(404, 'item_not_found', 'Contenido no encontrado');
+    const check = await checkStreamOnline(row.source_url);
+    return { itemId: row.id, title: row.title, type: row.type, ...check };
+  }
+  if (Array.isArray(body.urls)) {
+    const urls = body.urls.map((u) => String(u ?? '').trim()).filter(Boolean).slice(0, 50);
+    if (!urls.length) throw new HttpError(400, 'urls_required', 'Indicá al menos una URL para verificar');
+    const map = await checkStreamsBatch(urls, { concurrency: 10 });
+    return { results: urls.map((u) => ({ url: u, ...map.get(u) })) };
+  }
+  const sourceUrl = validateHttpUrl(body.sourceUrl, 'invalid_source_url', 'La URL del stream debe empezar con http:// o https://');
+  const check = await checkStreamOnline(sourceUrl);
+  return { sourceUrl, ...check };
 }
 
 /** Edita un canal o contenido individual (compatible con toggles parciales como { hidden: true }). */

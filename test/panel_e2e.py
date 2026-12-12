@@ -1,10 +1,47 @@
 # Prueba del panel en navegador (Playwright). SOLO contra una base de prueba: crea rev_juan, ana_demo, packs, etc.
 # pip install playwright && python3 -m playwright install chromium
 # OWNER_USER=dueno OWNER_PASS='...' python3 test/panel_e2e.py
-import json, os, re, sys, time, urllib.request
+import json, os, re, sys, threading, time, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from playwright.sync_api import sync_playwright, expect
-B=os.environ.get('BASE_URL','http://127.0.0.1:8090'); OUT=os.environ.get('SHOTS_DIR','/tmp/panel-shots'); import os; os.makedirs(OUT, exist_ok=True)
+B=os.environ.get('BASE_URL','http://127.0.0.1:8090'); OUT=os.environ.get('SHOTS_DIR','/tmp/panel-shots'); os.makedirs(OUT, exist_ok=True)
 errors=[]; steps=[]
+
+class MockStreamHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        if u.path in ('/live/ok.m3u8', '/live/xuser/xpass/101.m3u8'):
+            body = b'#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg.ts\n'
+            self.send_response(200); self.send_header('Content-Type', 'application/vnd.apple.mpegurl'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body); return
+        if u.path in ('/live/dead.m3u8', '/live/xuser/xpass/102.m3u8'):
+            self.send_response(404); self.end_headers(); self.wfile.write(b'Not found'); return
+        if u.path == '/movie/ok.mp4':
+            body = b'\x47' * 512
+            self.send_response(206 if self.headers.get('Range') else 200); self.send_header('Content-Type', 'video/mp4'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body); return
+        if u.path == '/player_api.php':
+            user = (qs.get('username') or [''])[0]; pw = (qs.get('password') or [''])[0]; act = (qs.get('action') or [''])[0]
+            if user != 'xuser' or pw != 'xpass':
+                body = json.dumps({'user_info': {'auth': 0}}).encode()
+            elif not act:
+                body = json.dumps({'user_info': {'auth': 1, 'status': 'Active', 'exp_date': str(int(time.time()) + 86400*30), 'max_connections': '2'}}).encode()
+            elif act == 'get_live_categories':
+                body = json.dumps([{'category_id': '10', 'category_name': 'Xtream Deportes'}]).encode()
+            elif act == 'get_live_streams':
+                body = json.dumps([
+                    {'stream_id': 101, 'name': 'ESPN Xtream HD', 'stream_icon': '', 'epg_channel_id': 'espn', 'category_id': '10'},
+                    {'stream_id': 102, 'name': 'Canal Caido Xtream', 'stream_icon': '', 'epg_channel_id': '', 'category_id': '10'},
+                ]).encode()
+            else:
+                body = b'[]'
+            self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body); return
+        self.send_response(404); self.end_headers()
+
+mock_srv = ThreadingHTTPServer(('127.0.0.1', 0), MockStreamHandler)
+MOCK_URL = f'http://127.0.0.1:{mock_srv.server_address[1]}'
+threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+
 def ok(m): steps.append('✔ '+m); print('✔', m, flush=True)
 def api(method, path, body=None, token=None):
     req=urllib.request.Request(B+path, method=method, data=json.dumps(body).encode() if body is not None else None,
@@ -39,8 +76,14 @@ with sync_playwright() as p:
     # ---------- OWNER (escritorio) ----------
     ctx=br.new_context(viewport={'width':1280,'height':860}, locale='es-AR', timezone_id='America/Argentina/Buenos_Aires'); pg=ctx.new_page(); hook(pg)
     pg.goto(B+'/'); pg.wait_for_selector('#login:not(.hidden)')
+    assert pg.get_attribute('#login form', 'autocomplete') == 'off', 'login form debe tener autocomplete=off'
+    assert pg.get_attribute('#lp', 'autocomplete') == 'new-password', 'password debe evitar autologin'
     pg.fill('#lu',os.environ.get('OWNER_USER','dueno')); pg.fill('#lp','mal'); pg.click('#login button[type=submit]'); assert 'incorrect' in toast(pg).lower() or 'usuario' in pg.inner_text('#toast').lower(), pg.inner_text('#toast'); ok('Login con clave mala muestra error: '+pg.inner_text('#toast'))
     pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra y ve el Inicio')
+    # Verificar que NO guarda token en localStorage y que una pestaña nueva exige login (sin autologin del navegador)
+    assert pg.evaluate("localStorage.getItem('panel.token')") is None, 'No debe guardar token en localStorage'
+    tab2 = ctx.new_page(); hook(tab2); tab2.goto(B+'/panel/'); tab2.wait_for_selector('#login:not(.hidden)'); tab2.close()
+    ok('Seguridad sesión: sin token en localStorage y pestaña nueva pide credenciales (sin autologin)')
     # Etapa 8: Verificar paleta nueva (#000000 / #8A2BFF) y modo oscuro por defecto + modo claro
     dark_bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
     assert dark_bg == 'rgb(0, 0, 0)', f'esperado fondo negro en modo oscuro, dio {dark_bg}'
@@ -74,26 +117,33 @@ with sync_playwright() as p:
     pg.fill('form[data-form=credits] input[name=amount]','15'); pg.fill('form[data-form=credits] input[name=note]','Transferencia BBVA #1234'); pg.click('form[data-form=credits] button[type=submit]'); t=toast(pg); assert 'Saldo nuevo: 20' in t, t; ok('Carga manual de 15 créditos → saldo 20')
     pg.click('button[data-act=closeModal]')
     pg.screenshot(path=f'{OUT}/owner-revendedores.png'); 
-    # Contenido M3U
+    # Contenido M3U (destildar verifyOnline solo para URLs de ejemplo example.com)
     pg.click('nav a[href="#/contenido"]'); pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    pg.uncheck('form[data-form=importM3U] input[name=verifyOnline]')
     m3u='#EXTM3U\n#EXTINF:-1 tvg-logo="" group-title="Noticias",Canal Noticias FAST\nhttps://example.com/live/noticias.m3u8\n#EXTINF:-1 group-title="Deportes",Deportes FAST\nhttps://example.com/live/deportes.m3u8\n#EXTINF:-1 group-title="Cine",Película propia\nhttps://example.com/vod/peli.mp4\n'
     pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U: '+pg.inner_text('#toast'))
     pg.wait_for_selector('td a:text-is("Noticias")'); pg.click('td a:text-is("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
     pg.click('button[data-act=toggleItem][data-field=hidden]'); pg.wait_for_selector('text=En mantenimiento'); ok('Canal puesto en mantenimiento desde el panel')
-    # Agregar, verificar duplicado, editar y eliminar canal individual
+    # Agregar, probar verificador online (caído -> bloqueado, online -> agregado), verificar duplicado, editar y eliminar canal individual
     pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
     pg.fill('form[data-form=item] input[name=title]', 'Canal Música HD')
-    pg.fill('form[data-form=item] input[name=sourceUrl]', 'https://example.com/live/musica.m3u8')
+    pg.fill('form[data-form=item] input[name=sourceUrl]', f'{MOCK_URL}/live/dead.m3u8')
     pg.select_option('form[data-form=item] select[name=categoryId]', '__new__')
     pg.fill('form[data-form=item] input[name=categoryName]', 'Música')
+    pg.click('#checkOnlineBtn'); wait_text(pg, '#onlineCheckMsg', 'Caído')
+    pg.click('form[data-form=item] button[type=submit]'); wait_text(pg, '#toast', 'no está online')
+    pg.fill('form[data-form=item] input[name=sourceUrl]', f'{MOCK_URL}/live/ok.m3u8')
+    pg.click('#checkOnlineBtn'); wait_text(pg, '#onlineCheckMsg', 'Online')
     pg.click('#checkDupBtn'); wait_text(pg, '#dupCheckMsg', 'Disponible')
     pg.screenshot(path=f'{OUT}/owner-agregar-canal.png')
     pg.click('form[data-form=item] button[type=submit]'); wait_text(pg, '#toast', 'Canal agregado')
-    pg.wait_for_selector('td:has-text("Canal Música HD")'); pg.screenshot(path=f'{OUT}/owner-contenido.png'); ok('Canal individual agregado en categoría nueva "Música"')
+    pg.wait_for_selector('td:has-text("Canal Música HD")'); pg.screenshot(path=f'{OUT}/owner-contenido.png'); ok('Verificador online bloqueó stream caído y agregó canal online en categoría nueva "Música"')
+    # Botón Probar online en fila del catálogo
+    pg.click('button[data-act=checkItemOnline][data-title="Canal Música HD"]'); wait_text(pg, '#toast', 'ONLINE'); ok('Botón Probar online en tabla de Contenido verificado')
     # Intentar cargar duplicado con distinta URL -> verificar aviso y omitir
     pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
     pg.fill('form[data-form=item] input[name=title]', 'Canal Música HD')
-    pg.fill('form[data-form=item] input[name=sourceUrl]', 'https://example.com/live/musica_otro.m3u8')
+    pg.fill('form[data-form=item] input[name=sourceUrl]', f'{MOCK_URL}/live/ok.m3u8?dup=1')
     pg.click('#checkDupBtn'); wait_text(pg, '#dupCheckMsg', 'Ya existe')
     pg.click('form[data-form=item] button[type=submit]'); wait_text(pg, '#toast', 'Omitido'); ok('Duplicado detectado y omitido en alta individual')
     pg.click('button[data-act=itemForm][title="Editar canal"]'); pg.wait_for_selector('form[data-form=item]')
@@ -107,7 +157,7 @@ with sync_playwright() as p:
     pg.wait_for_selector('td:has-text("Deportes FAST")'); ok('Categoría de TV "Deportes" muestra sus canales en Contenido')
     pg.click('tr:has(a:text-is("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
     assert pg.locator('td a:text-is("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
-    # Etapa 2 y 6: crear categoría manual, importar M3U en categoría nueva sin mezclar TV/Películas y mover en lote
+    # Etapa 2 y 6: crear categoría manual, importar M3U con verificador online activo (omite 1 caído), sin mezclar TV/Películas y mover en lote
     pg.click('button[data-act=newCategoryForm]'); pg.wait_for_selector('form[data-form=newCategory]')
     pg.fill('form[data-form=newCategory] input[name=name]', 'TV Favoritos')
     pg.click('form[data-form=newCategory] button[type=submit]'); wait_text(pg, '#toast', 'creada')
@@ -115,12 +165,26 @@ with sync_playwright() as p:
     pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     pg.select_option('form[data-form=importM3U] select[name=importCat]', '__new__')
     pg.fill('form[data-form=importM3U] input[name=categoryName]', 'Cine 24hs TV')
-    pg.fill('textarea[name=m3uText]', '#EXTM3U\n#EXTINF:-1,Cine Accion TV\nhttps://example.com/movie/accion24.mp4\n#EXTINF:-1,Cine Comedia TV\nhttps://example.com/movie/comedia24.mp4\n')
-    pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', 'Importado')
-    # Reimportar la misma lista con distinta URL y skipDuplicates tildado -> 2 omitidas
+    pg.fill('textarea[name=m3uText]', f'#EXTM3U\n#EXTINF:-1,Cine Accion TV\n{MOCK_URL}/movie/ok.mp4\n#EXTINF:-1,Cine Comedia TV\n{MOCK_URL}/live/ok.m3u8\n#EXTINF:-1,Canal Caido M3U\n{MOCK_URL}/live/dead.m3u8\n')
+    pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', '1 caídas omitidas')
+    pg.wait_for_selector('#importReport'); assert 'Canal Caido M3U' in pg.inner_text('#importReport'); ok('Importación M3U con verificador online insertó 2 y omitió 1 caído (reporte visible)')
+    # Reimportar la misma lista con distinta URL y skipDuplicates tildado -> 2 duplicadas
     pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    pg.uncheck('form[data-form=importM3U] input[name=verifyOnline]')
     pg.fill('textarea[name=m3uText]', '#EXTM3U\n#EXTINF:-1,Cine Accion TV\nhttps://example.com/movie/accion24_v2.mp4\n#EXTINF:-1,Cine Comedia TV\nhttps://example.com/movie/comedia24_v2.mp4\n')
-    pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', '2 omitidas'); ok('M3U omitió 2 canales duplicados automáticamente')
+    pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg, '#toast', '2 duplicadas'); ok('M3U omitió 2 canales duplicados automáticamente')
+    # Importar desde Xtream Codes (conectar, listar categorías y filtrar caídos online)
+    pg.fill('#xtreamForm input[name=serverUrl]', MOCK_URL)
+    pg.fill('#xtreamForm input[name=username]', 'xuser')
+    pg.fill('#xtreamForm input[name=password]', 'xpass')
+    pg.click('#xtreamInspectBtn'); wait_text(pg, '#xtreamInfoMsg', 'Conectado')
+    pg.wait_for_selector('#xtreamCatFilterWrap:not(.hidden)')
+    pg.screenshot(path=f'{OUT}/owner-xtream.png')
+    pg.click('#xtreamForm button[type=submit]'); wait_text(pg, '#toast', 'Xtream importado')
+    pg.wait_for_selector('td a:text-is("Xtream Deportes")')
+    pg.click('tr:has(a:text-is("Xtream Deportes")) button[data-act=openCategory]')
+    pg.wait_for_selector('td:has-text("ESPN Xtream HD")')
+    assert 'Canal Caido Xtream' not in pg.inner_text('#itemsCard'); ok('Xtream Codes: conexión, categorías e importación filtrando caídos OK')
     pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Cine Accion TV")')
     # Verificar separación estricta: pestaña Películas NO debe mostrar canales de TV
@@ -209,5 +273,14 @@ with sync_playwright() as p:
     # Pause reseller → reseller can't create
     pg.click('nav a[href="#/revendedores"]'); pg.click('td:has-text("rev_juan")'); pg.click('form[data-form=resellerState] .seg span:has-text("Pausado")'); pg.click('form[data-form=resellerState] button[type=submit]'); toast(pg)
     r.click('nav a[href="#/nuevo"]'); r.wait_for_selector('form[data-form=newCustomer]'); r.fill('form[data-form=newCustomer] input[name=username]','otro_demo'); r.click('form[data-form=newCustomer] button[type=submit]'); t=toast(r); ok('Revendedor pausado no puede crear: "'+t+'"')
+    # Verificar cierre automático tras 10 minutos de inactividad en el panel
+    pg.evaluate("() => { sessionStorage.setItem('panel.lastActivity', String(Date.now() - 11 * 60 * 1000)); window.dispatchEvent(new Event('focus')); }")
+    pg.wait_for_selector('#login:not(.hidden)')
+    notice = pg.inner_text('#loginNotice')
+    assert 'inactividad' in notice.lower(), notice
+    assert pg.input_value('#lu') == '' and pg.input_value('#lp') == ''
+    pg.screenshot(path=f'{OUT}/owner-sesion-inactividad.png')
+    ok('Cierre de sesión automático tras 10 min de inactividad + campos limpios verificado: ' + notice)
     br.close()
+mock_srv.shutdown()
 print('\nERRORES DE NAVEGADOR:', errors if errors else 'ninguno')

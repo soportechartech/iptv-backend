@@ -7,7 +7,8 @@ import { activatePairing } from '../services/pairing.js';
 import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
-import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems, checkCatalogDuplicate } from '../services/catalog.js';
+import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems, checkCatalogDuplicate, checkCatalogOnline } from '../services/catalog.js';
+import { inspectXtream, importXtream } from '../services/xtream.js';
 import { enrichCatalogItem, enrichCatalogBatch } from '../services/tmdb.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
@@ -152,6 +153,8 @@ export default async function ownerRoutes(app) {
 
   // ---------- Contenido central ----------
   app.post('/api/owner/catalog/import', { bodyLimit: 50 * 1024 * 1024 }, async (req) => importM3U(req.body ?? {}));
+  app.post('/api/owner/catalog/xtream/inspect', async (req) => inspectXtream(req.body ?? {}));
+  app.post('/api/owner/catalog/xtream/import', async (req) => importXtream(req.body ?? {}));
   app.get('/api/owner/catalog/categories', async () => (await q(`select c.*, count(i.id) as items from catalog_categories c left join catalog_items i on i.category_id=c.id group by c.id order by c.type, c.sort_order`)).rows);
   app.post('/api/owner/catalog/categories', async (req) => createCatalogCategory(req.body ?? {}));
   app.patch('/api/owner/catalog/categories/:id', async (req) => {
@@ -194,6 +197,7 @@ export default async function ownerRoutes(app) {
       year: req.query.year || undefined,
     },
   }));
+  app.post('/api/owner/catalog/check-online', async (req) => checkCatalogOnline(req.body ?? {}));
   app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
   app.post('/api/owner/catalog/items/move', async (req) => moveCatalogItems(req.body ?? {}));
   app.post('/api/owner/catalog/items/:id/enrich', async (req) => enrichCatalogItem(req.params.id, { force: req.body?.force !== false }));

@@ -25,6 +25,11 @@ export const config = {
   apkDir: process.env.APK_DIR ?? `${process.cwd()}/apk`,
   // Web App (/tv) deshabilitada temporalmente para cuidar recursos del servidor (poner ENABLE_WEB_TV=true para reactivar)
   enableWebTv: process.env.ENABLE_WEB_TV === 'true',
+  // Sesión del panel: cierre automático tras 10 minutos de inactividad (600 s)
+  staffIdleSeconds: Math.max(5, Number(process.env.STAFF_IDLE_SECONDS ?? 600)),
+  // Verificador online de canales/películas/series antes de agregar
+  streamCheckTimeoutMs: Math.min(Math.max(Number(process.env.STREAM_CHECK_TIMEOUT_MS ?? 4500), 1000), 15000),
+  allowPrivateStreamCheck: process.env.ALLOW_PRIVATE_STREAM_CHECK === 'true',
   // Clave gratuita de TMDB (opcional acá o configurable desde Ajustes del panel)
   tmdbApiKey: (process.env.TMDB_API_KEY ?? '').trim(),
   tmdbBaseUrl: (process.env.TMDB_BASE_URL ?? 'https://api.themoviedb.org/3').replace(/\/$/, ''),
