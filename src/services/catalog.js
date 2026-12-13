@@ -16,7 +16,16 @@ export function parseM3U(text) {
       const attrs = {};
       for (const m of line.matchAll(/([a-zA-Z0-9-]+)="([^"]*)"/g)) attrs[m[1].toLowerCase()] = m[2];
       const comma = line.lastIndexOf(',');
-      cur = { title: comma >= 0 ? line.slice(comma + 1).trim() : 'Sin nombre', attrs };
+      cur = { title: comma >= 0 ? line.slice(comma + 1).trim() : 'Sin nombre', attrs, probeHeaders: {} };
+    } else if (cur && line.startsWith('#EXTVLCOPT:')) {
+      const opt = line.slice(11).trim();
+      const eq = opt.indexOf('=');
+      if (eq > 0) {
+        const k = opt.slice(0, eq).trim().toLowerCase();
+        const v = opt.slice(eq + 1).trim();
+        if (k === 'http-user-agent' && v) cur.probeHeaders.userAgent = v;
+        else if ((k === 'http-referrer' || k === 'http-referer') && v) cur.probeHeaders.referer = v;
+      }
     } else if (line.startsWith('#')) {
       continue;
     } else if (cur) {
@@ -133,13 +142,13 @@ export async function checkCatalogDuplicate({ type = 'live', title = '', sourceU
 }
 
 const SYNC_ONLINE_LIMIT = 40;
-const CHUNK_SIZE = 50;
+const CHUNK_SIZE = 25;
 
 /**
  * Pipeline compartido de importación (usado por M3U y por Xtream Codes).
- * Cada entrada acepta: { title, url, attrs?: { 'group-title', 'tvg-logo', 'tvg-id', type }, metadata?: object }.
+ * Cada entrada acepta: { title, url, attrs?: { 'group-title', 'tvg-logo', 'tvg-id', type }, metadata?: object, probeHeaders?: object }.
  * Si verifyOnline=true y hay más de 40 enlaces nuevos, corre automáticamente en segundo plano por tandas
- * de 50 sin límite de cantidad y con progreso en vivo (evita timeout de Cloudflare y protege la netbook).
+ * de 25 sin límite de cantidad y con progreso en vivo (evita timeout de Cloudflare y protege la netbook).
  */
 export async function importCatalogEntries(entries, {
   mode = 'merge', defaultType = 'live', source = 'm3u', asyncMode = 'auto',
@@ -160,12 +169,16 @@ export async function importCatalogEntries(entries, {
   }
   const fallbackCatName = String(categoryName ?? '').trim().slice(0, 120) || null;
 
-  // Calcular cuántos enlaces únicos nuevos requieren verificación online
+  // Calcular cuántos enlaces únicos nuevos requieren verificación online (y recolectar headers opcionales)
   let urlsToCheck = [];
+  const headersByUrl = new Map();
   if (verifyOnline) {
     const preDup = skipDuplicates ? await buildDuplicateIndex({ query: q }) : null;
     const seenUrls = new Set();
     for (const e of entries) {
+      if (e.probeHeaders && (e.probeHeaders.userAgent || e.probeHeaders.referer) && !headersByUrl.has(e.url)) {
+        headersByUrl.set(e.url, e.probeHeaders);
+      }
       const attrs = e.attrs ?? {};
       const type = preFixedCat && forceCategory ? preFixedCat.type : (strictType ? defaultType : guessType({ ...e, attrs }, defaultType));
       const baseMeta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
@@ -224,8 +237,8 @@ export async function importCatalogEntries(entries, {
 
           if (chunkUrls.length && !j.cancelRequested) {
             const resMap = await checkStreamsBatch(chunkUrls, {
-              concurrency: 25,
-              timeoutMs: 3500,
+              concurrency: 12,
+              headersByUrl,
               onProgress: () => {
                 j.checked++;
                 j.updatedAt = new Date().toISOString();
@@ -241,10 +254,12 @@ export async function importCatalogEntries(entries, {
           for (const item of pending) {
             const probe = probedUrls.get(item.e.url);
             if (!probe?.online) {
+              const reason = probe?.reason || 'Offline';
               j.offline++;
               j.processed++;
+              j.offlineReasons[reason] = (j.offlineReasons[reason] || 0) + 1;
               if (j.offlineSamples.length < 30) {
-                j.offlineSamples.push({ title: String(item.e.title ?? '').slice(0, 120), reason: probe?.reason || 'Offline' });
+                j.offlineSamples.push({ title: String(item.e.title ?? '').slice(0, 120), reason });
               }
               continue;
             }
@@ -317,7 +332,7 @@ export async function importCatalogEntries(entries, {
 
   // Modo rápido sincrónico (sin verificación online o listas chicas <= 40 enlaces nuevos)
   const onlineMap = verifyOnline && urlsToCheck.length
-    ? await checkStreamsBatch(urlsToCheck, { concurrency: 15 })
+    ? await checkStreamsBatch(urlsToCheck, { concurrency: 10, headersByUrl })
     : (verifyOnline ? new Map() : null);
 
   return tx(async (c) => {
@@ -326,6 +341,7 @@ export async function importCatalogEntries(entries, {
     const catIds = new Map();
     let inserted = 0, updated = 0, skipped = 0, offline = 0;
     const offlineSamples = [];
+    const offlineReasons = {};
     const seen = [];
     for (const [i, e] of entries.entries()) {
       const attrs = e.attrs ?? {};
@@ -343,8 +359,10 @@ export async function importCatalogEntries(entries, {
       if (onlineMap) {
         const probe = onlineMap.get(e.url);
         if (!probe?.online) {
+          const reason = probe?.reason || 'Offline';
           offline++;
-          if (offlineSamples.length < 30) offlineSamples.push({ title: String(e.title ?? '').slice(0, 120), reason: probe?.reason || 'Offline' });
+          offlineReasons[reason] = (offlineReasons[reason] || 0) + 1;
+          if (offlineSamples.length < 30) offlineSamples.push({ title: String(e.title ?? '').slice(0, 120), reason });
           continue;
         }
       }
@@ -385,7 +403,7 @@ export async function importCatalogEntries(entries, {
     }
     return {
       entries: entries.length, inserted, updated, skipped, offline,
-      onlineChecked: onlineMap ? onlineMap.size : 0, offlineSamples, hidden, categories: catIds.size,
+      onlineChecked: onlineMap ? onlineMap.size : 0, offlineSamples, offlineReasons, hidden, categories: catIds.size,
     };
   }).then((res) => {
     if ((defaultType === 'movie' || defaultType === 'series') && res.inserted > 0) scheduleAutoEnrichBatch(defaultType);

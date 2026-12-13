@@ -600,11 +600,49 @@ await step('Sesión del panel: inactividad de 10 min (Redis), ping keepalive y r
 });
 
 // Servidor mock local para probar verificador online y Xtream Codes sin depender de Internet
+let flakyHits = 0;
+let strictInFlight = 0;
 const mockServer = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (u.pathname === '/live/ok.m3u8' || u.pathname === '/live/xuser/xpass/101.m3u8') {
     res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
     res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg1.ts\n');
+    return;
+  }
+  if (u.pathname === '/live/no-range.m3u8') {
+    if (req.headers.range) { res.writeHead(403); res.end('No range on HLS'); return; }
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    res.end('\uFEFF#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n');
+    return;
+  }
+  if (u.pathname === '/live/chrome-only.m3u8') {
+    if (!String(req.headers['user-agent'] || '').includes('Chrome')) { res.writeHead(403); res.end('Blocked UA'); return; }
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    res.end('#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n');
+    return;
+  }
+  if (u.pathname === '/live/flaky503.m3u8') {
+    flakyHits++;
+    if (flakyHits === 1) { res.writeHead(503); res.end('Busy'); return; }
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    res.end('#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n');
+    return;
+  }
+  if (u.pathname === '/live/ts-in-m3u8.m3u8') {
+    const buf = Buffer.alloc(512, 0x47);
+    res.writeHead(200, { 'content-type': 'video/mp2t' });
+    res.end(buf);
+    return;
+  }
+  if (/^\/live\/strictuser\/strictpass\/\d+\.m3u8$/.test(u.pathname)) {
+    strictInFlight++;
+    const overloaded = strictInFlight > 1;
+    setTimeout(() => {
+      strictInFlight--;
+      if (overloaded) { res.writeHead(403); res.end('max_connections=1 exceeded'); return; }
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n');
+    }, 40);
     return;
   }
   if (u.pathname === '/live/html.m3u8') {
@@ -847,6 +885,32 @@ await step('Importación masiva (>500 enlaces) con verificación online en segun
   const mc = cats.find((c) => c.name === `${P} Masivo600`);
   assert.ok(mc && Number(mc.items) === 520, JSON.stringify(mc));
   await call('DELETE', `/api/owner/catalog/categories/${mc.id}`, { token: owner });
+});
+
+await step('Precisión verificador online: sin Range en HLS, fallback UA, reintento 503, TS en .m3u8 y límite max_connections=1', async () => {
+  for (const path of ['/live/no-range.m3u8', '/live/chrome-only.m3u8', '/live/flaky503.m3u8', '/live/ts-in-m3u8.m3u8']) {
+    const r = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { sourceUrl: `${MOCK_URL}${path}` } });
+    assert.equal(r.status, 200, path);
+    assert.equal(r.body.online, true, `debió detectar ONLINE ${path}: ${JSON.stringify(r.body)}`);
+  }
+
+  // Lote de 8 canales contra servidor con max_connections=1: deben pasar los 8 sin falsos 403
+  const lines = ['#EXTM3U'];
+  for (let i = 1; i <= 8; i++) {
+    lines.push(`#EXTINF:-1,Strict ${P} #${i}`);
+    lines.push(`${MOCK_URL}/live/strictuser/strictpass/${i}.m3u8`);
+  }
+  const impStrict = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: lines.join('\n'), defaultType: 'live', categoryName: `${P} Strict1`, forceCategory: true, verifyOnline: true, skipDuplicates: true },
+  });
+  assert.equal(impStrict.status, 200, JSON.stringify(impStrict.body));
+  assert.equal(impStrict.body.inserted, 8, `todos deben dar online con 1 conexión/host: ${JSON.stringify(impStrict.body)}`);
+  assert.equal(impStrict.body.offline, 0);
+
+  const cats = (await call('GET', '/api/owner/catalog/categories', { token: owner })).body;
+  const sc = cats.find((c) => c.name === `${P} Strict1`);
+  if (sc) await call('DELETE', `/api/owner/catalog/categories/${sc.id}`, { token: owner });
 });
 
 mockServer.close();
