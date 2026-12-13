@@ -800,6 +800,55 @@ await step('Xtream Codes: inspect, credenciales malas, import TV/Películas/Seri
   }
 });
 
+await step('Importación masiva (>500 enlaces) con verificación online en segundo plano por tandas y progreso en vivo', async () => {
+  const lines = ['#EXTM3U'];
+  for (let i = 1; i <= 520; i++) {
+    lines.push(`#EXTINF:-1,Canal Masivo ${P} #${i}`);
+    lines.push(`${MOCK_URL}/live/ok.m3u8?n=${i}`);
+  }
+  for (let i = 1; i <= 80; i++) {
+    lines.push(`#EXTINF:-1,Canal Caido Masivo ${P} #${i}`);
+    lines.push(`${MOCK_URL}/live/dead.m3u8?n=${i}`);
+  }
+  const start = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: {
+      m3uText: lines.join('\n'),
+      defaultType: 'live',
+      categoryName: `${P} Masivo600`,
+      forceCategory: true,
+      verifyOnline: true,
+      skipDuplicates: true,
+    },
+  });
+  assert.equal(start.status, 202, JSON.stringify(start.body));
+  assert.equal(start.body.async, true);
+  assert.equal(start.body.job.toCheck, 600);
+
+  let job = start.body.job;
+  const deadline = Date.now() + 30000;
+  while (job.status === 'running' && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 150));
+    const poll = await call('GET', `/api/owner/catalog/import-jobs/${job.id}`, { token: owner });
+    assert.equal(poll.status, 200);
+    job = poll.body;
+  }
+  assert.equal(job.status, 'done', JSON.stringify(job));
+  assert.equal(job.inserted, 520, JSON.stringify(job));
+  assert.equal(job.offline, 80, JSON.stringify(job));
+  assert.equal(job.checked, 600, JSON.stringify(job));
+  assert.equal(job.percent, 100);
+
+  const act = await call('GET', '/api/owner/catalog/import-jobs/active', { token: owner });
+  assert.equal(act.status, 200); assert.equal(act.body.job?.id, job.id);
+  await call('POST', `/api/owner/catalog/import-jobs/${job.id}/dismiss`, { token: owner });
+
+  const cats = (await call('GET', '/api/owner/catalog/categories', { token: owner })).body;
+  const mc = cats.find((c) => c.name === `${P} Masivo600`);
+  assert.ok(mc && Number(mc.items) === 520, JSON.stringify(mc));
+  await call('DELETE', `/api/owner/catalog/categories/${mc.id}`, { token: owner });
+});
+
 mockServer.close();
 console.log(`\n${passed} pruebas OK`);
 await pool.end();

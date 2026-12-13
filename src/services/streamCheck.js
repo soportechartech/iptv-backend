@@ -142,16 +142,22 @@ export async function checkStreamOnline(rawUrl, { timeoutMs = config.streamCheck
 }
 
 /** Verifica un lote de URLs en paralelo con concurrencia acotada para no cargar la netbook. */
-export async function checkStreamsBatch(urls, { concurrency = 12, timeoutMs = config.streamCheckTimeoutMs } = {}) {
+export async function checkStreamsBatch(
+  urls,
+  { concurrency = 12, timeoutMs = config.streamCheckTimeoutMs, onProgress = null, shouldStop = null } = {},
+) {
   const unique = [...new Set(urls.map((u) => String(u ?? '').trim()).filter(Boolean))];
   const results = new Map();
   let cursor = 0;
   const workerCount = Math.min(Math.max(1, concurrency), unique.length);
   const workers = Array.from({ length: workerCount }, async () => {
     while (cursor < unique.length) {
+      if (shouldStop && shouldStop()) break;
       const idx = cursor++;
       const u = unique[idx];
-      results.set(u, await checkStreamOnline(u, { timeoutMs }));
+      const r = await checkStreamOnline(u, { timeoutMs });
+      results.set(u, r);
+      if (onProgress) onProgress(u, r);
     }
   });
   await Promise.all(workers);

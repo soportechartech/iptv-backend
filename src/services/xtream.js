@@ -119,7 +119,7 @@ export async function inspectXtream({ serverUrl, username, password, type = 'liv
 
 /** Importa TV en vivo, Películas o Series desde un servidor Xtream Codes al catálogo central. */
 export async function importXtream({
-  serverUrl, username, password, type = 'live', liveFormat = 'm3u8',
+  serverUrl, username, password, type = 'live', liveFormat = 'm3u8', asyncMode = 'auto',
   xtreamCategoryId = null, mode = 'merge', skipDuplicates = false, verifyOnline = false,
   categoryId = null, categoryName = null, forceCategory = false,
 } = {}) {
@@ -250,6 +250,8 @@ export async function importXtream({
   return importCatalogEntries(entries, {
     mode,
     defaultType: type,
+    source: 'xtream',
+    asyncMode,
     strictType: true,
     skipDuplicates,
     verifyOnline,

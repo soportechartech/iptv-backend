@@ -246,6 +246,7 @@ FORM.login = async (d) => {
 function logout(reason = '', { notify = false, remote = true } = {}) {
   const prevToken = S.token;
   stopIdleMonitor();
+  stopImportPoll();
   S.token = S.role = S.user = S.me = S.settings = S.resellers = null;
   S.lastActivity = 0;
   try {
@@ -831,18 +832,99 @@ FORM.pack = async (d) => {
 
 // ---------- Contenido ----------
 const CONTENT_PAGE_SIZE = 50;
+let importPollTimer = null;
+function stopImportPoll() {
+  if (importPollTimer) { clearInterval(importPollTimer); importPollTimer = null; }
+}
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  return r ? `${m} min ${r} s` : `${m} min`;
+}
+function renderImportJobHtml(job) {
+  if (!job) return '';
+  const srcLabel = job.source === 'xtream' ? 'Xtream Codes' : 'M3U';
+  const running = job.status === 'running';
+  const badge = running
+    ? '<span class="badge info">⏳ En curso</span>'
+    : job.status === 'done'
+      ? '<span class="badge ok">✔ Completada</span>'
+      : job.status === 'cancelled'
+        ? '<span class="badge warn">⏹ Cancelada</span>'
+        : '<span class="badge bad">❌ Error</span>';
+  let eta = '';
+  if (running && job.checked > 5 && job.toCheck > job.checked && job.elapsedSeconds > 1) {
+    const rate = job.checked / job.elapsedSeconds;
+    if (rate > 0) eta = ` · ~${fmtDuration((job.toCheck - job.checked) / rate)} restantes`;
+  }
+  const n = (v) => Number(v || 0).toLocaleString('es-AR');
+  return `<div class="card" id="importJobCard" style="border-color:var(--accent)">
+      <div class="top" style="margin-bottom:6px">
+        <h3 style="margin:0;flex:1">📡 Importación ${srcLabel} (${TYPES[job.defaultType] || job.defaultType}) ${badge}</h3>
+        <div class="row-acts shrink">
+          ${running
+            ? `<button class="btn sm danger" type="button" data-act="cancelImportJob" data-id="${esc(job.id)}">⏹ Cancelar</button>`
+            : `<button class="btn sm" type="button" data-act="dismissImportJob" data-id="${esc(job.id)}">Cerrar</button>`}
+        </div>
+      </div>
+      <div class="prog-bar"><div class="prog-fill" style="width:${job.percent || 0}%"></div></div>
+      <p class="small" style="margin:4px 0 6px">
+        <b>${n(job.checked)}</b> de <b>${n(job.toCheck)}</b> enlaces verificados online (<b>${job.percent || 0}%</b>) · Transcurrido: ${fmtDuration(job.elapsedSeconds)}${eta}
+      </p>
+      <p class="small" style="margin:0 0 6px">
+        <b>${n(job.inserted)}</b> nuevos · <b>${n(job.updated)}</b> actualizados${job.skipped ? ` · <b>${n(job.skipped)}</b> duplicados` : ''}${job.offline ? ` · <span class="badge bad">${n(job.offline)} caídos omitidos</span>` : ''}${job.hidden ? ` · <b>${n(job.hidden)}</b> ocultos` : ''}
+      </p>
+      ${running ? '<p class="small muted" style="margin:0">Los canales que dan online se van guardando por tandas en el servidor. Podés seguir usando el panel mientras avanza.</p>' : ''}
+      ${job.error ? `<p class="small" style="color:var(--bad);margin:4px 0 0">${esc(job.error)}</p>` : ''}
+      ${!running && job.offlineSamples?.length ? `<details><summary class="small muted" style="cursor:pointer">Ver muestra de caídos omitidos (${job.offlineSamples.length}${job.offline > job.offlineSamples.length ? ` de ${n(job.offline)}` : ''})</summary>
+        <ul class="small muted" style="margin:6px 0 0;padding-left:18px">${job.offlineSamples.map((x) => `<li><b>${esc(x.title)}</b> — ${esc(x.reason)}</li>`).join('')}</ul>
+      </details>` : ''}
+    </div>`;
+}
+function startImportPoll(jobId) {
+  stopImportPoll();
+  if (!jobId) return;
+  importPollTimer = setInterval(async () => {
+    if (!S.token || parseHash().route !== 'contenido') { stopImportPoll(); return; }
+    try {
+      const job = await GET(`/api/owner/catalog/import-jobs/${jobId}`);
+      window.__activeImportJob = job;
+      const host = $('#importJobHost');
+      if (host) host.innerHTML = renderImportJobHtml(job);
+      if (job.status !== 'running') {
+        stopImportPoll();
+        window.__lastImportReport = null;
+        if (job.status === 'done') {
+          toast(`Importación finalizada ✔ ${job.inserted} nuevos, ${job.updated} actualizados${job.skipped ? `, ${job.skipped} duplicados` : ''}${job.offline ? `, ${job.offline} caídos omitidos` : ''}`, 'ok');
+        } else if (job.status === 'cancelled') {
+          toast(`Importación cancelada. Se guardaron ${job.inserted} contenidos online.`, 'ok');
+        } else if (job.status === 'error') {
+          toast(`Error en importación: ${job.error || 'fallo inesperado'}`, 'bad');
+        }
+        render();
+      }
+    } catch {
+      stopImportPoll();
+    }
+  }, 1800);
+}
+
 async function ownerContent(el, q) {
+  stopImportPoll();
   const itemParams = new URLSearchParams({
     ...(q.s ? { search: q.s } : {}),
     ...(q.c ? { categoryId: q.c } : {}),
     ...(!q.c && q.t ? { type: q.t } : {}),
   });
-  const [cats, items] = await Promise.all([
+  const [cats, items, activeJobRes] = await Promise.all([
     GET('/api/owner/catalog/categories'),
     GET(`/api/owner/catalog/items?${itemParams}`),
+    GET('/api/owner/catalog/import-jobs/active').catch(() => ({ job: null })),
   ]);
   window.__cats = cats;
   window.__items = items;
+  window.__activeImportJob = activeJobRes?.job || null;
   window.__selectAllFiltered = false;
   const activeCat = q.c ? cats.find((c) => c.id === q.c) : null;
   const activeType = activeCat ? '' : (q.t || '');
@@ -856,7 +938,7 @@ async function ownerContent(el, q) {
   const page = Math.min(Math.max(Number(q.p) || 1, 1), totalPages);
   const pageItems = items.slice((page - 1) * CONTENT_PAGE_SIZE, page * CONTENT_PAGE_SIZE);
 
-  const rep = window.__lastImportReport;
+  const rep = window.__activeImportJob ? null : window.__lastImportReport;
   const reportHtml = rep ? `<div class="card" id="importReport" style="border-color:var(--accent)">
       <div class="top" style="margin-bottom:6px">
         <h3 style="margin:0;flex:1">📊 Resultado de la última importación</h3>
@@ -876,6 +958,7 @@ async function ownerContent(el, q) {
         ${hasAnything ? '<button class="btn" data-act="enrichCatalogModal">✨ Portadas TMDB</button>' : ''}
         ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
       </div></div>
+    <div id="importJobHost">${renderImportJobHtml(window.__activeImportJob)}</div>
     ${reportHtml}
 
     <div class="card" id="itemsCard">
@@ -1073,6 +1156,7 @@ async function ownerContent(el, q) {
       }
     });
   }
+  if (window.__activeImportJob?.status === 'running') startImportPoll(window.__activeImportJob.id);
 }
 
 function importCatOptionsHtml(type) {
@@ -1465,8 +1549,18 @@ FORM.importM3U = async (d, f) => {
   } else if (d.src === 'url') { if (!d.m3uUrl) throw new Error('Poné la URL'); body.m3uUrl = d.m3uUrl; }
   else { if (!d.m3uText) throw new Error('Pegá la lista'); body.m3uText = f.elements.m3uText.value; }
   if (d.mode === 'replace' && !confirm('Modo reemplazar: lo que no venga en esta lista queda oculto. ¿Seguir?')) return;
-  toast(body.verifyOnline ? 'Verificando enlaces online e importando… puede tardar unos segundos' : 'Importando… puede tardar si la lista es grande');
+  toast(body.verifyOnline ? 'Verificando enlaces online e importando…' : 'Importando… puede tardar si la lista es grande');
   const r = await POST('/api/owner/catalog/import', body);
+  if (r.async && r.job) {
+    window.__activeImportJob = r.job;
+    window.__lastImportReport = null;
+    const host = $('#importJobHost');
+    if (host) host.innerHTML = renderImportJobHtml(r.job);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    startImportPoll(r.job.id);
+    toast(`Verificando ${r.job.toCheck.toLocaleString('es-AR')} enlaces online en segundo plano…`, 'ok');
+    return;
+  }
   window.__lastImportReport = (r.offline > 0 || r.onlineChecked > 0) ? r : null;
   toast(`Importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.skipped ? `, ${r.skipped} duplicadas` : ''}${r.offline ? `, ${r.offline} caídas omitidas` : ''}${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
   render();
@@ -1512,11 +1606,34 @@ FORM.importXtream = async (d) => {
   if (d.mode === 'replace' && !confirm('Modo reemplazar: lo que no venga en esta lista queda oculto. ¿Seguir?')) return;
   toast(body.verifyOnline ? 'Conectando a Xtream y verificando enlaces online…' : 'Importando lista desde Xtream…');
   const r = await POST('/api/owner/catalog/xtream/import', body);
+  if (r.async && r.job) {
+    window.__activeImportJob = r.job;
+    window.__lastImportReport = null;
+    const host = $('#importJobHost');
+    if (host) host.innerHTML = renderImportJobHtml(r.job);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    startImportPoll(r.job.id);
+    toast(`Verificando ${r.job.toCheck.toLocaleString('es-AR')} enlaces de Xtream online en segundo plano…`, 'ok');
+    return;
+  }
   window.__lastImportReport = (r.offline > 0 || r.onlineChecked > 0) ? r : null;
   toast(`Xtream importado ✔ ${r.entries} entradas: ${r.inserted} nuevas, ${r.updated} actualizadas${r.skipped ? `, ${r.skipped} duplicadas` : ''}${r.offline ? `, ${r.offline} caídas omitidas` : ''}${r.hidden ? `, ${r.hidden} ocultas` : ''}`, 'ok');
   render();
 };
 
+ACT.cancelImportJob = async (d) => {
+  if (!confirm('¿Cancelar la importación en curso? Lo que ya se verificó online queda guardado.')) return;
+  const job = await POST(`/api/owner/catalog/import-jobs/${d.id}/cancel`);
+  window.__activeImportJob = job;
+  const host = $('#importJobHost');
+  if (host) host.innerHTML = renderImportJobHtml(job);
+  toast('Cancelando importación…');
+};
+ACT.dismissImportJob = async (d) => {
+  await POST(`/api/owner/catalog/import-jobs/${d.id}/dismiss`).catch(() => {});
+  window.__activeImportJob = null;
+  $('#importJobCard')?.remove();
+};
 ACT.dismissImportReport = () => { window.__lastImportReport = null; $('#importReport')?.remove(); };
 ACT.checkItemOnline = async (d) => {
   toast(`Probando "${d.title}"…`);
