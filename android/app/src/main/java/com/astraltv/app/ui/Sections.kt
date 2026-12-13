@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,6 +38,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +87,40 @@ private fun progressOf(id: String): Float {
 
 @Composable
 private fun isWide() = Device.isTv || LocalConfiguration.current.screenWidthDp >= 600
+
+/**
+ * En celular habilita deslizar hacia abajo para actualizar con indicador propio de AstralTV.
+ * En Android TV / pantallas anchas NO usa deslizado: se actualiza únicamente desde el botón de la barra lateral.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RefreshableBox(
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    if (isWide()) {
+        Box(modifier, content = content)
+    } else {
+        val state = rememberPullToRefreshState()
+        PullToRefreshBox(
+            isRefreshing = Store.refreshing,
+            onRefresh = onRefresh,
+            state = state,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = state,
+                    isRefreshing = Store.refreshing,
+                    containerColor = AstralColors.Panel2,
+                    color = AstralColors.Accent,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            },
+            modifier = modifier,
+            content = content,
+        )
+    }
+}
 
 /** Carga un catálogo (reactivo al mapa Store.catalogs para reflejar pull-to-refresh al instante). */
 @Composable
@@ -304,9 +341,10 @@ fun HomeSection(
         home.liveChannels.isNotEmpty() || home.movies.isNotEmpty() || home.series.isNotEmpty()
     val hero = remember(home) { pickHero(home) }
 
-    PullToRefreshBox(
-        isRefreshing = Store.refreshing,
-        onRefresh = { scope.launch { runCatching { Store.refreshAll() } } },
+    val wide = isWide()
+
+    RefreshableBox(
+        onRefresh = { scope.launch { Store.refreshAll() } },
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp)) {
@@ -323,8 +361,13 @@ fun HomeSection(
             }
             if (!hasAny) {
                 item {
-                    Message("¡Bienvenido a ${Store.brand}!", "Todavía no hay contenido cargado. Deslizá hacia abajo o tocá Actualizar.", Modifier.height(320.dp)) {
-                        AButton("Actualizar", onRetry, primary = false)
+                    Message(
+                        "¡Bienvenido a ${Store.brand}!",
+                        if (wide) "Todavía no hay contenido cargado. Abrí la barra lateral y tocá Actualizar."
+                        else "Todavía no hay contenido cargado. Deslizá hacia abajo para actualizar.",
+                        Modifier.height(320.dp),
+                    ) {
+                        if (!wide) AButton("Actualizar", onRetry, primary = false)
                     }
                 }
             } else if (hero != null) {
@@ -399,25 +442,29 @@ fun HomeSection(
 fun LiveSection(open: (Item, List<Item>) -> Unit) {
     val (cats, error) = rememberCatalog("live")
     val scope = rememberCoroutineScope()
+    val wide = isWide()
     if (error != null) return Message("No se pudo cargar", error) {
-        AButton("Reintentar", { scope.launch { runCatching { Store.refreshAll("live") } } }, primary = false)
+        AButton("Reintentar", { scope.launch { Store.refreshAll("live") } }, primary = false)
     }
     if (cats == null) return Loading()
-    if (cats.isEmpty()) return PullToRefreshBox(
-        isRefreshing = Store.refreshing,
-        onRefresh = { scope.launch { runCatching { Store.refreshAll("live") } } },
+    if (cats.isEmpty()) return RefreshableBox(
+        onRefresh = { scope.launch { Store.refreshAll("live") } },
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Message("Todavía no hay canales", "Deslizá hacia abajo o tocá Actualizar para recargar.", Modifier.height(320.dp)) {
-                AButton("Actualizar", { scope.launch { runCatching { Store.refreshAll("live") } } }, primary = false)
+            Message(
+                "Todavía no hay canales",
+                if (wide) "Abrí la barra lateral y tocá Actualizar para recargar."
+                else "Deslizá hacia abajo para actualizar.",
+                Modifier.height(320.dp),
+            ) {
+                if (!wide) AButton("Actualizar", { scope.launch { Store.refreshAll("live") } }, primary = false)
             }
         }
     }
     var sel by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     val cat = cats[sel.coerceIn(0, cats.size - 1)]
-    val wide = isWide()
 
     val shownChannels = if (query.isNotBlank()) {
         val q = query.trim().lowercase()
@@ -439,9 +486,8 @@ fun LiveSection(open: (Item, List<Item>) -> Unit) {
                 countText = "${shownChannels.size} canales",
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
-            PullToRefreshBox(
-                isRefreshing = Store.refreshing,
-                onRefresh = { scope.launch { runCatching { Store.refreshAll("live") } } },
+            RefreshableBox(
+                onRefresh = { scope.launch { Store.refreshAll("live") } },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 if (shownChannels.isEmpty()) {
@@ -586,29 +632,29 @@ private data class Tile(
 fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Series) -> Unit) {
     val (cats, error) = rememberCatalog(type)
     val scope = rememberCoroutineScope()
+    val wide = isWide()
     if (error != null) return Message("No se pudo cargar", error) {
-        AButton("Reintentar", { scope.launch { runCatching { Store.refreshAll(type) } } }, primary = false)
+        AButton("Reintentar", { scope.launch { Store.refreshAll(type) } }, primary = false)
     }
     if (cats == null) return Loading()
-    if (cats.isEmpty()) return PullToRefreshBox(
-        isRefreshing = Store.refreshing,
-        onRefresh = { scope.launch { runCatching { Store.refreshAll(type) } } },
+    if (cats.isEmpty()) return RefreshableBox(
+        onRefresh = { scope.launch { Store.refreshAll(type) } },
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Message(
                 if (type == "movie") "Todavía no hay películas" else "Todavía no hay series",
-                "Deslizá hacia abajo o tocá Actualizar para recargar.",
+                if (wide) "Abrí la barra lateral y tocá Actualizar para recargar."
+                else "Deslizá hacia abajo para actualizar.",
                 Modifier.height(320.dp),
             ) {
-                AButton("Actualizar", { scope.launch { runCatching { Store.refreshAll(type) } } }, primary = false)
+                if (!wide) AButton("Actualizar", { scope.launch { Store.refreshAll(type) } }, primary = false)
             }
         }
     }
 
     var sel by remember(type) { mutableIntStateOf(0) }
     var query by remember(type) { mutableStateOf("") }
-    val wide = isWide()
 
     fun tilesOf(c: Category): List<Tile> =
         if (type == "series") c.series.map {
@@ -631,9 +677,8 @@ fun VodSection(type: String, open: (Item, List<Item>) -> Unit, openSeries: (Seri
                 countText = if (type == "movie") "${tiles.size} películas" else "${tiles.size} series",
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
-            PullToRefreshBox(
-                isRefreshing = Store.refreshing,
-                onRefresh = { scope.launch { runCatching { Store.refreshAll(type) } } },
+            RefreshableBox(
+                onRefresh = { scope.launch { Store.refreshAll(type) } },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 if (tiles.isEmpty()) {
