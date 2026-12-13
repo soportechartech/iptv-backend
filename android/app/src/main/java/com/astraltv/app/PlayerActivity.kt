@@ -293,7 +293,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun showBanner(text: String? = null) {
         val it = item ?: return
-        banner.text = text ?: if (live) "${Playback.index + 1}  ${it.title}" else listOfNotNull(Playback.title, it.title).joinToString("\n")
+        banner.text = text ?: if (live) "● EN VIVO  ·  ${Playback.index + 1}  ${it.title}" else listOfNotNull(Playback.title, it.title).joinToString("\n")
         banner.visibility = View.VISIBLE
         bannerJob?.cancel()
         bannerJob = lifecycleScope.launch { delay(4000); banner.visibility = View.GONE }
@@ -305,8 +305,12 @@ class PlayerActivity : ComponentActivity() {
     private fun label(sizeSp: Float) = TextView(this).apply {
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        setPadding(dp(18), dp(12), dp(18), dp(12))
-        background = GradientDrawable().apply { setColor(0xCC0B0D22.toInt()); cornerRadius = dp(12).toFloat() }
+        setPadding(dp(20), dp(12), dp(20), dp(12))
+        background = GradientDrawable().apply {
+            setColor(0xDC0E0917.toInt())
+            setStroke(dp(2), 0xCC8A2BFF.toInt())
+            cornerRadius = dp(14).toFloat()
+        }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
