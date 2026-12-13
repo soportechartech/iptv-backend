@@ -31,8 +31,8 @@ export function normUsername(u) {
   if (!/^[a-z0-9._-]{3,32}$/.test(v)) throw Object.assign(new Error('Usuario inválido: 3 a 32 caracteres (letras, números, punto, guion)'), { status: 400, code: 'invalid_username' });
   return v;
 }
-export function checkPassword(p) {
-  if (typeof p !== 'string' || p.length < 4 || p.length > 64) throw Object.assign(new Error('La clave debe tener entre 4 y 64 caracteres'), { status: 400, code: 'invalid_password' });
+export function checkPassword(p, min = 6) {
+  if (typeof p !== 'string' || p.length < min || p.length > 64) throw Object.assign(new Error(`La clave debe tener entre ${min} y 64 caracteres`), { status: 400, code: 'invalid_password' });
   return p;
 }
 export const intIn = (v, min, max, name) => {

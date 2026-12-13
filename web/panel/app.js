@@ -178,7 +178,7 @@ ACT.logout = () => logout();
 ACT.go = (d) => { location.hash = d.href; };
 ACT.tab = (d) => { const p = parseHash(); p.q[d.key] = d.val; location.hash = buildHash(p.route, p.q); };
 
-// ---------- Login / sesión e inactividad (10 min) ----------
+// ---------- Login / sesión e inactividad (10 min) + CAPTCHA ----------
 function setLoginNotice(msg) {
   const el = $('#loginNotice');
   if (!el) return;
@@ -186,10 +186,25 @@ function setLoginNotice(msg) {
   else { el.textContent = ''; el.classList.add('hidden'); }
 }
 function clearLoginInputs() {
-  const u = $('#lu'), p = $('#lp');
+  const u = $('#lu'), p = $('#lp'), c = $('#captchaInput');
   if (u) u.value = '';
   if (p) p.value = '';
+  if (c) c.value = '';
 }
+async function loadCaptcha() {
+  const img = $('#captchaImg'), idEl = $('#captchaId'), inp = $('#captchaInput');
+  if (!img || !idEl) return;
+  try {
+    const res = await fetch('/api/captcha', { cache: 'no-store' });
+    const d = await res.json();
+    if (res.ok && d.captchaId && d.image) {
+      idEl.value = d.captchaId;
+      img.src = d.image;
+      if (inp) inp.value = '';
+    }
+  } catch { /* sin conexión */ }
+}
+ACT.refreshCaptcha = () => loadCaptcha();
 function touchActivity() {
   if (!S.token) return;
   const now = Date.now();
@@ -229,19 +244,30 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) chec
 window.addEventListener('focus', () => checkIdle());
 
 FORM.login = async (d) => {
-  const r = await POST('/api/staff/login', { username: d.username, password: d.password });
-  const now = Date.now();
-  const idleMs = Math.max(5000, Number(r.idleTimeoutSeconds || 600) * 1000);
-  S.token = r.token; S.role = r.role; S.user = r.user; S.idleMs = idleMs; S.lastActivity = now; S.lastPing = now;
-  sessionStorage.setItem('panel.token', r.token);
-  sessionStorage.setItem('panel.role', r.role);
-  sessionStorage.setItem('panel.user', JSON.stringify(r.user));
-  sessionStorage.setItem('panel.idleMs', String(idleMs));
-  sessionStorage.setItem('panel.lastActivity', String(now));
-  setLoginNotice('');
-  clearLoginInputs();
-  location.hash = '#/inicio';
-  await boot();
+  try {
+    const r = await POST('/api/staff/login', {
+      username: d.username,
+      password: d.password,
+      captchaId: d.captchaId,
+      captchaAnswer: d.captchaAnswer,
+      website: d.website || '',
+    });
+    const now = Date.now();
+    const idleMs = Math.max(5000, Number(r.idleTimeoutSeconds || 600) * 1000);
+    S.token = r.token; S.role = r.role; S.user = r.user; S.idleMs = idleMs; S.lastActivity = now; S.lastPing = now;
+    sessionStorage.setItem('panel.token', r.token);
+    sessionStorage.setItem('panel.role', r.role);
+    sessionStorage.setItem('panel.user', JSON.stringify(r.user));
+    sessionStorage.setItem('panel.idleMs', String(idleMs));
+    sessionStorage.setItem('panel.lastActivity', String(now));
+    setLoginNotice('');
+    clearLoginInputs();
+    location.hash = '#/inicio';
+    await boot();
+  } catch (err) {
+    await loadCaptcha();
+    throw err;
+  }
 };
 function logout(reason = '', { notify = false, remote = true } = {}) {
   const prevToken = S.token;
@@ -266,6 +292,7 @@ function logout(reason = '', { notify = false, remote = true } = {}) {
   clearLoginInputs();
   setLoginNotice(reason);
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
+  loadCaptcha();
   if (notify && reason) toast(reason, 'bad');
 }
 
@@ -540,7 +567,7 @@ async function viewNew(el) {
       </div>
       <label>Pantallas a la vez</label>${seg('maxScreens', [[1, '1'], [2, '2'], [3, '3']], 1)}
       <label>Usuario</label><input name="username" autocapitalize="none" autocomplete="off" required minlength="3" maxlength="32" placeholder="ej: juanperez">
-      <label>Clave (dejala vacía y se genera sola)</label><input name="password" autocomplete="new-password" minlength="4" maxlength="64">
+      <label>Clave (dejala vacía y se genera sola · mínimo 6)</label><input name="password" autocomplete="new-password" minlength="6" maxlength="64">
       <div class="row"><div><label>Nombre (opcional)</label><input name="displayName"></div>
         <div><label>WhatsApp (opcional)</label><input name="phone" inputmode="tel" placeholder="5493511234567"></div></div>
       <div class="cost" id="newCost"></div>
@@ -918,6 +945,7 @@ function startImportPoll(jobId) {
 
 async function ownerContent(el, q) {
   stopImportPoll();
+  const activeView = ['catalogo', 'categorias', 'importar'].includes(q.v) ? q.v : 'catalogo';
   const itemParams = new URLSearchParams({
     ...(q.s ? { search: q.s } : {}),
     ...(q.c ? { categoryId: q.c } : {}),
@@ -925,7 +953,7 @@ async function ownerContent(el, q) {
   });
   const [cats, items, activeJobRes] = await Promise.all([
     GET('/api/owner/catalog/categories'),
-    GET(`/api/owner/catalog/items?${itemParams}`),
+    activeView === 'catalogo' ? GET(`/api/owner/catalog/items?${itemParams}`) : Promise.resolve([]),
     GET('/api/owner/catalog/import-jobs/active').catch(() => ({ job: null })),
   ]);
   window.__cats = cats;
@@ -934,15 +962,26 @@ async function ownerContent(el, q) {
   window.__selectAllFiltered = false;
   const activeCat = q.c ? cats.find((c) => c.id === q.c) : null;
   const activeType = activeCat ? '' : (q.t || '');
-  const defType = activeCat?.type || q.t || 'live';
+  const catTypeFilter = ['live', 'movie', 'series'].includes(q.ct) ? q.ct : '';
+  const defType = activeCat?.type || q.t || catTypeFilter || 'live';
   const hasFilter = Boolean(q.c || q.s || q.t);
   window.__contentFilter = { categoryId: q.c || '', type: activeType || '', search: q.s || '', total: items.length };
-  const totalCatalogItems = cats.reduce((a, c) => a + Number(c.items || 0), 0);
+
+  const counts = { live: 0, movie: 0, series: 0, liveCats: 0, movieCats: 0, seriesCats: 0 };
+  for (const c of cats) {
+    const n = Number(c.items || 0);
+    if (c.type === 'live') { counts.live += n; counts.liveCats++; }
+    else if (c.type === 'movie') { counts.movie += n; counts.movieCats++; }
+    else if (c.type === 'series') { counts.series += n; counts.seriesCats++; }
+  }
+  const totalCatalogItems = counts.live + counts.movie + counts.series;
   const hasAnything = totalCatalogItems > 0 || cats.length > 0 || items.length > 0;
+  const nf = (v) => Number(v || 0).toLocaleString('es-AR');
 
   const totalPages = Math.max(1, Math.ceil(items.length / CONTENT_PAGE_SIZE));
   const page = Math.min(Math.max(Number(q.p) || 1, 1), totalPages);
   const pageItems = items.slice((page - 1) * CONTENT_PAGE_SIZE, page * CONTENT_PAGE_SIZE);
+  const filteredCats = catTypeFilter ? cats.filter((c) => c.type === catTypeFilter) : cats;
 
   const rep = window.__activeImportJob ? null : window.__lastImportReport;
   const reportHtml = rep ? `<div class="card" id="importReport" style="border-color:var(--accent)">
@@ -951,45 +990,39 @@ async function ownerContent(el, q) {
         <button class="btn sm shrink" type="button" data-act="dismissImportReport">Cerrar</button>
       </div>
       <p class="small" style="margin:0 0 6px">
-        <b>${rep.inserted}</b> nuevos · <b>${rep.updated}</b> actualizados${rep.skipped ? ` · <b>${rep.skipped}</b> duplicados omitidos` : ''}${rep.offline ? ` · <span class="badge bad">${rep.offline} caídos omitidos</span>` : ''}${rep.onlineChecked ? ` <span class="muted">(${rep.onlineChecked} enlaces verificados online)</span>` : ''}
+        <b>${nf(rep.inserted)}</b> nuevos · <b>${nf(rep.updated)}</b> actualizados${rep.skipped ? ` · <b>${nf(rep.skipped)}</b> duplicados omitidos` : ''}${rep.offline ? ` · <span class="badge bad">${nf(rep.offline)} caídos omitidos</span>` : ''}${rep.onlineChecked ? ` <span class="muted">(${nf(rep.onlineChecked)} enlaces verificados online)</span>` : ''}
       </p>
       ${offlineReasonsHtml(rep.offlineReasons)}
-      ${rep.offlineSamples?.length ? `<details open><summary class="small muted" style="cursor:pointer">Ver contenidos caídos omitidos (${rep.offlineSamples.length}${rep.offline > rep.offlineSamples.length ? ` de ${rep.offline}` : ''})</summary>
+      ${rep.offlineSamples?.length ? `<details open><summary class="small muted" style="cursor:pointer">Ver contenidos caídos omitidos (${rep.offlineSamples.length}${rep.offline > rep.offlineSamples.length ? ` de ${nf(rep.offline)}` : ''})</summary>
         <ul class="small muted" style="margin:6px 0 0;padding-left:18px">${rep.offlineSamples.map((x) => `<li><b>${esc(x.title)}</b> — ${esc(x.reason)}</li>`).join('')}</ul>
       </details>` : ''}
     </div>` : '';
 
-  el.innerHTML = `<div class="top"><h2>Contenido</h2>
-      <div class="row-acts shrink">
-        <button class="btn primary" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button>
-        ${hasAnything ? '<button class="btn" data-act="enrichCatalogModal">✨ Portadas TMDB</button>' : ''}
-        ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
-      </div></div>
-    <div id="importJobHost">${renderImportJobHtml(window.__activeImportJob)}</div>
-    ${reportHtml}
-
-    <div class="card" id="itemsCard">
-      <div class="top" style="margin-bottom:10px">
-        <h3 style="margin:0;flex:1">${activeCat ? `📺 ${esc(activeCat.name)} <span class="badge info">${TYPES[activeCat.type]}</span>` : '📺 Canales y contenidos'} <span class="badge">${items.length}</span></h3>
-        <div class="row-acts shrink">
-          ${activeCat ? `<button class="btn sm danger" data-act="deleteCategory" data-id="${activeCat.id}" data-name="${esc(activeCat.name)}" data-items="${activeCat.items}">🗑️ Eliminar categoría</button>` : ''}
-          ${hasFilter ? '<button class="btn sm" data-act="go" data-href="#/contenido">Ver todos</button>' : ''}
+  const catalogTabHtml = `<div class="card" id="itemsCard">
+      ${activeCat ? `<div class="cat-banner">
+        <div><b>📂 ${esc(activeCat.name)}</b> <span class="badge info">${TYPES[activeCat.type]}</span> <span class="badge">${nf(items.length)}</span></div>
+        <div class="row-acts">
+          <button class="btn sm danger" data-act="deleteCategory" data-id="${activeCat.id}" data-name="${esc(activeCat.name)}" data-items="${activeCat.items}">🗑️ Eliminar categoría</button>
+          <button class="btn sm" data-act="go" data-href="#/contenido">✕ Ver todos</button>
         </div>
-      </div>
-      <div class="tabs">
-        ${[['', 'Todos'], ['live', 'TV en vivo'], ['movie', 'Películas'], ['series', 'Series']].map(([k, l]) =>
-          `<button class="${!activeCat && activeType === k ? 'on' : ''}" data-act="contentType" data-val="${k}">${l}</button>`).join('')}
+      </div>` : ''}
+      <div class="top" style="margin-bottom:10px">
+        <div class="tabs" style="margin:0;flex:1">
+          ${[['', 'Todos'], ['live', '📺 TV en vivo'], ['movie', '🎬 Películas'], ['series', '🎞️ Series']].map(([k, l]) =>
+            `<button class="${!activeCat && activeType === k ? 'on' : ''}" data-act="contentType" data-val="${k}">${l}</button>`).join('')}
+        </div>
+        ${!activeCat && hasFilter ? '<button class="btn sm shrink" data-act="go" data-href="#/contenido">✕ Limpiar filtro</button>' : ''}
       </div>
       <form class="row" data-form="itemSearch" style="margin-bottom:12px">
-        <input name="s" placeholder="Buscar canal, película o serie" value="${esc(q.s || '')}">
+        <input name="s" placeholder="Buscar canal, película o serie…" value="${esc(q.s || '')}">
         ${cats.length ? select('c', [['', 'Todas las categorías'], ...cats.map((c) => [c.id, `${c.name} · ${TYPES[c.type]} (${c.items})`])], q.c || '', 'id="contentCatFilter"') : '<input type="hidden" name="c" value="">'}
         <input type="hidden" name="t" value="${esc(activeType)}">
-        <button class="btn shrink" type="submit">Buscar</button>
+        <button class="btn shrink" type="submit">🔍 Buscar</button>
       </form>
       ${pageItems.length ? `<div id="bulkBar" class="bulk-bar">
         <div class="row-acts" style="align-items:center">
           <label class="check"><input type="checkbox" id="selPageItems"> Seleccionar ${items.length > pageItems.length ? `página (${pageItems.length})` : `todos (${pageItems.length})`}</label>
-          ${items.length > pageItems.length ? `<button class="btn sm" type="button" id="selAllFilteredBtn" data-act="selectAllFiltered">☑️ Seleccionar todos (${items.length})</button>` : ''}
+          ${items.length > pageItems.length ? `<button class="btn sm" type="button" id="selAllFilteredBtn" data-act="selectAllFiltered">☑️ Seleccionar todos (${nf(items.length)})</button>` : ''}
           <span class="small muted"><b id="bulkCount">0</b> seleccionados</span>
         </div>
         <div class="row-acts">
@@ -1001,94 +1034,148 @@ async function ownerContent(el, q) {
         ${pageItems.map((i) => `<tr>
           <td class="chk-col" data-l="Elegir"><input type="checkbox" class="item-chk" value="${i.id}" aria-label="Seleccionar ${esc(i.title)}"></td>
           <td class="main-cell">${i.logo_url ? `<img class="item-logo" src="${esc(i.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}${esc(i.title)}${!activeCat && i.category_name ? ` <span class="muted small">· ${esc(i.category_name)}</span>` : ''}</td>
-          <td data-l="Tipo">${TYPES[i.type]}</td>
-          <td data-l="Destacado"><button class="btn sm ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
-          <td data-l="Estado"><button class="btn sm ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
+          <td data-l="Tipo"><span class="badge">${TYPES[i.type]}</span></td>
+          <td data-l="Destacado"><button class="btn xs ${i.featured ? 'primary' : ''}" data-act="toggleItem" data-id="${i.id}" data-field="featured" data-val="${!i.featured}">${i.featured ? '★ Destacado' : '☆'}</button></td>
+          <td data-l="Estado"><button class="btn xs ${i.hidden ? 'danger' : 'ok'}" data-act="toggleItem" data-id="${i.id}" data-field="hidden" data-val="${!i.hidden}">${i.hidden ? 'En mantenimiento' : 'Al aire'}</button></td>
           <td data-l="Acciones"><span class="row-acts">
-            <button class="btn sm" data-act="checkItemOnline" data-id="${i.id}" data-title="${esc(i.title)}" title="Verificar si este stream está online">📡 Probar</button>
-            ${i.type !== 'live' ? `<button class="btn sm" data-act="enrichItem" data-id="${i.id}" title="Buscar portada, sinopsis y reparto en TMDB">✨ TMDB</button>` : ''}
-            <button class="btn sm" data-act="moveItemsModal" data-id="${i.id}" title="Mover a otra categoría">📂 Mover</button>
-            <button class="btn sm" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
-            <button class="btn sm danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
+            <button class="btn xs" data-act="checkItemOnline" data-id="${i.id}" data-title="${esc(i.title)}" title="Verificar si este stream está online">📡 Probar</button>
+            ${i.type !== 'live' ? `<button class="btn xs" data-act="enrichItem" data-id="${i.id}" title="Buscar portada, sinopsis y reparto en TMDB">✨ TMDB</button>` : ''}
+            <button class="btn xs" data-act="moveItemsModal" data-id="${i.id}" title="Mover a otra categoría">📂 Mover</button>
+            <button class="btn xs" data-act="itemForm" data-id="${i.id}" title="Editar canal">✏️ Editar</button>
+            <button class="btn xs danger" data-act="deleteItem" data-id="${i.id}" data-title="${esc(i.title)}" title="Eliminar canal">🗑️ Eliminar</button>
           </span></td></tr>`).join('')}
       </tbody></table></div>
       ${totalPages > 1 ? `<div class="actions" style="justify-content:space-between;align-items:center">
         <button class="btn sm" data-act="contentPage" data-p="${page - 1}" ${page <= 1 ? 'disabled' : ''}>← Anterior</button>
-        <span class="small muted">Página ${page} de ${totalPages} (${items.length} canales)</span>
+        <span class="small muted">Página ${page} de ${totalPages} (${nf(items.length)} resultados)</span>
         <button class="btn sm" data-act="contentPage" data-p="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>Siguiente →</button>
       </div>` : ''}
       ${items.length >= (q.c ? 2000 : 500) ? '<p class="small muted" style="margin:10px 0 0">Mostrando el tope de resultados. Usá el buscador o elegí una categoría.</p>' : ''}`
       : `<div class="empty">${hasFilter ? 'No hay canales para este filtro.' : 'Todavía no hay canales cargados.'}<div class="actions" style="justify-content:center">
           <button class="btn primary sm" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal${activeCat ? ' acá' : ''}</button>
+          ${!hasFilter ? '<button class="btn sm" data-act="contentView" data-v="importar">📥 Importar lista M3U / Xtream</button>' : ''}
         </div></div>`}
-    </div>
+    </div>`;
 
-    <div class="card">
+  const categoriesTabHtml = `<div class="card" id="catsCard">
       <div class="top" style="margin-bottom:10px">
-        <h3 style="margin:0;flex:1">Categorías <span class="badge">${cats.length}</span></h3>
+        <h3 style="margin:0;flex:1">🗂️ Categorías <span class="badge">${filteredCats.length}</span></h3>
         <button class="btn sm primary shrink" data-act="newCategoryForm" data-type="${esc(defType)}">+ Nueva categoría</button>
       </div>
-      ${cats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Tipo</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
-      ${cats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}" data-cat-link="${c.id}">${esc(c.name)}</a></td><td data-l="Tipo">${TYPES[c.type]}</td><td data-l="Contenidos">${c.items}</td>
+      <div class="tabs">
+        ${[['', `Todas (${cats.length})`], ['live', `📺 TV en vivo (${counts.liveCats})`], ['movie', `🎬 Películas (${counts.movieCats})`], ['series', `🎞️ Series (${counts.seriesCats})`]].map(([k, l]) =>
+          `<button class="${catTypeFilter === k ? 'on' : ''}" data-act="catType" data-val="${k}">${l}</button>`).join('')}
+      </div>
+      ${filteredCats.length ? `<div class="tablewrap"><table class="list resp"><thead><tr><th>Categoría</th><th>Sección</th><th>Contenidos</th><th>Orden</th><th>Visible</th><th>Acciones</th></tr></thead><tbody>
+      ${filteredCats.map((c) => `<tr class="${q.c === c.id ? 'cat-on' : ''}"><td class="main-cell"><a href="${buildHash('contenido', { c: c.id })}" data-cat-link="${c.id}">${esc(c.name)}</a></td><td data-l="Sección"><span class="badge">${TYPES[c.type]}</span></td><td data-l="Contenidos"><b>${nf(c.items)}</b></td>
         <td data-l="Orden"><input type="number" style="width:80px" value="${c.sort_order}" data-cat-order="${c.id}"></td>
-        <td data-l="Visible"><button class="btn sm ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td>
+        <td data-l="Visible"><button class="btn xs ${c.hidden ? '' : 'ok'}" data-act="toggleCat" data-id="${c.id}" data-hidden="${c.hidden}">${c.hidden ? 'Oculta' : 'Visible'}</button></td>
         <td data-l="Acciones"><span class="row-acts">
-          <button class="btn sm" data-act="openCategory" data-id="${c.id}">👁️ Ver</button>
-          <button class="btn sm danger" data-act="deleteCategory" data-id="${c.id}" data-name="${esc(c.name)}" data-items="${c.items}" title="Eliminar categoría">🗑️ Eliminar</button>
+          <button class="btn xs" data-act="openCategory" data-id="${c.id}">👁️ Ver</button>
+          <button class="btn xs danger" data-act="deleteCategory" data-id="${c.id}" data-name="${esc(c.name)}" data-items="${c.items}" title="Eliminar categoría">🗑️ Eliminar</button>
         </span></td></tr>`).join('')}
-    </tbody></table></div>` : '<div class="empty">Todavía no hay categorías. Creá una acá o se crean solas al importar una lista.</div>'}</div>
+      </tbody></table></div>` : '<div class="empty">Todavía no hay categorías en esta sección. Creá una acá o importá una lista.</div>'}
+    </div>`;
 
-    <form class="card" data-form="importM3U" data-live="importM3U" data-cur-type="live">
-      <h3>📥 Importar lista M3U</h3>
-      <p class="small muted">Solo contenido propio, licenciado, canales FAST o con autorización. Las direcciones de los canales nunca llegan a las apps.</p>
-      <label>Origen</label>${seg('src', [['file', 'Archivo'], ['url', 'URL'], ['text', 'Pegar texto']], 'file')}
-      <div data-src="file"><label>Archivo .m3u / .m3u8</label><input type="file" name="file" accept=".m3u,.m3u8,audio/x-mpegurl,text/plain"></div>
-      <div data-src="url" class="hidden"><label>URL de la lista</label><input name="m3uUrl" type="url" placeholder="https://..."></div>
-      <div data-src="text" class="hidden"><label>Contenido</label><textarea name="m3uText" placeholder="#EXTM3U ..."></textarea></div>
-      <div class="row"><div><label>Sección (TV en vivo / Películas / Series)</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
-        <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta lo que no venga)']], 'merge')}</div></div>
-      <label>Categoría destino</label>
-      <select name="importCat" id="importCatSel">${importCatOptionsHtml('live')}</select>
-      <div id="importNewCatWrap" class="hidden">
-        <label>Nombre de la categoría nueva</label>
-        <input name="categoryName" maxlength="120" placeholder="Ej: Deportes HD, Cine 24/7, Terror…">
-      </div>
-      <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados (si ya existe el canal, película o capítulo en el sistema, no cargarlo)</label>
-      <label class="check"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar si están online antes de agregar (omite canales, películas o series caídos)</label>
-      <label class="check"><input type="checkbox" name="autoDetect"> Detectar tipo automáticamente por URL (puede mezclar TV, Películas y Series)</label>
-      <button class="btn primary block" type="submit">Importar</button></form>
+  const importTabHtml = `<div class="import-grid" id="importWrap">
+      <form class="card" data-form="importM3U" data-live="importM3U" data-cur-type="live">
+        <h3>📥 Importar lista M3U</h3>
+        <p class="small muted">Subí un archivo, pegá un link o el texto M3U. Las direcciones reales nunca llegan a los clientes.</p>
+        <label>Origen</label>${seg('src', [['file', 'Archivo'], ['url', 'URL'], ['text', 'Pegar texto']], 'file')}
+        <div data-src="file"><label>Archivo .m3u / .m3u8</label><input type="file" name="file" accept=".m3u,.m3u8,audio/x-mpegurl,text/plain"></div>
+        <div data-src="url" class="hidden"><label>URL de la lista</label><input name="m3uUrl" type="url" placeholder="https://..."></div>
+        <div data-src="text" class="hidden"><label>Contenido</label><textarea name="m3uText" placeholder="#EXTM3U ..."></textarea></div>
+        <div class="row"><div><label>Sección</label>${select('defaultType', Object.entries(TYPES), 'live')}</div>
+          <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta el resto)']], 'merge')}</div></div>
+        <label>Categoría destino</label>
+        <select name="importCat" id="importCatSel">${importCatOptionsHtml('live')}</select>
+        <div id="importNewCatWrap" class="hidden">
+          <label>Nombre de la categoría nueva</label>
+          <input name="categoryName" maxlength="120" placeholder="Ej: Deportes HD, Cine 24/7, Terror…">
+        </div>
+        <div class="import-section">
+          <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados existentes</label>
+          <label class="check"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar si están online antes de agregar</label>
+          <label class="check"><input type="checkbox" name="autoDetect"> Detectar tipo automáticamente por URL</label>
+        </div>
+        <button class="btn primary block" type="submit">📥 Importar M3U</button>
+      </form>
 
-    <form class="card" data-form="importXtream" data-live="importXtream" data-cur-type="live" id="xtreamForm">
-      <h3>🔌 Importar lista Xtream Codes</h3>
-      <p class="small muted">Conectá un servidor Xtream (URL, usuario y clave) para importar TV en vivo, Películas o Series manteniendo las secciones separadas. Las credenciales nunca se muestran a los clientes.</p>
-      <label>URL del servidor Xtream</label>
-      <input name="serverUrl" type="url" required placeholder="http://servidor.com:8080" autocomplete="off">
-      <div class="row">
-        <div><label>Usuario</label><input name="username" required autocomplete="off" autocapitalize="none" placeholder="Usuario Xtream"></div>
-        <div><label>Clave</label><input name="password" type="password" required autocomplete="new-password" placeholder="Clave Xtream"></div>
-      </div>
-      <div class="row" style="align-items:end">
-        <div><label>Sección a importar</label>${select('type', Object.entries(TYPES), 'live')}</div>
-        <div data-xtype="live"><label>Formato TV en vivo</label>${select('liveFormat', [['m3u8', 'HLS (.m3u8 · recomendado)'], ['ts', 'MPEG-TS (.ts)']], 'm3u8')}</div>
-        <div><button class="btn shrink" type="button" id="xtreamInspectBtn">🔍 Conectar y ver categorías</button></div>
-      </div>
-      <div id="xtreamInfoMsg" class="hint hidden"></div>
-      <div id="xtreamCatFilterWrap" class="hidden">
-        <label>Filtrar categoría del servidor Xtream (opcional)</label>
-        <select name="xtreamCategoryId" id="xtreamCatFilter"><option value="">Todas las categorías de esta sección</option></select>
-      </div>
-      <div class="row">
-        <div><label>Categoría destino en AstralTV</label><select name="importCat" id="xtreamDestCatSel">${importCatOptionsHtml('live')}</select></div>
-        <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta lo que no venga)']], 'merge')}</div>
-      </div>
-      <div id="xtreamNewCatWrap" class="hidden">
-        <label>Nombre de la categoría nueva</label>
-        <input name="categoryName" maxlength="120" placeholder="Ej: Deportes Xtream, Cine HD…">
-      </div>
-      <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados (si ya existe el canal, película o capítulo en el sistema, no cargarlo)</label>
-      <label class="check"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar si están online antes de agregar (omite canales, películas o series caídos)</label>
-      <button class="btn primary block" type="submit">🔌 Importar desde Xtream</button>
-    </form>`;
+      <form class="card" data-form="importXtream" data-live="importXtream" data-cur-type="live" id="xtreamForm">
+        <h3>🔌 Importar lista Xtream Codes</h3>
+        <p class="small muted">Conectá un servidor Xtream (URL, usuario y clave) por sección separada. Las credenciales nunca se muestran a los clientes.</p>
+        <label>URL del servidor Xtream</label>
+        <input name="serverUrl" type="url" required placeholder="http://servidor.com:8080" autocomplete="off">
+        <div class="row">
+          <div><label>Usuario</label><input name="username" required autocomplete="off" autocapitalize="none" placeholder="Usuario Xtream"></div>
+          <div><label>Clave</label><input name="password" type="password" required autocomplete="new-password" placeholder="Clave Xtream"></div>
+        </div>
+        <div class="row" style="align-items:end">
+          <div><label>Sección a importar</label>${select('type', Object.entries(TYPES), 'live')}</div>
+          <div data-xtype="live"><label>Formato TV en vivo</label>${select('liveFormat', [['m3u8', 'HLS (.m3u8 · recomendado)'], ['ts', 'MPEG-TS (.ts)']], 'm3u8')}</div>
+          <div class="shrink"><button class="btn" type="button" id="xtreamInspectBtn">🔍 Conectar</button></div>
+        </div>
+        <div id="xtreamInfoMsg" class="hint hidden"></div>
+        <div id="xtreamCatFilterWrap" class="hidden">
+          <label>Filtrar categoría del servidor Xtream (opcional)</label>
+          <select name="xtreamCategoryId" id="xtreamCatFilter"><option value="">Todas las categorías de esta sección</option></select>
+        </div>
+        <div class="row">
+          <div><label>Categoría destino en AstralTV</label><select name="importCat" id="xtreamDestCatSel">${importCatOptionsHtml('live')}</select></div>
+          <div><label>Modo</label>${select('mode', [['merge', 'Sumar / actualizar'], ['replace', 'Reemplazar (oculta el resto)']], 'merge')}</div>
+        </div>
+        <div id="xtreamNewCatWrap" class="hidden">
+          <label>Nombre de la categoría nueva</label>
+          <input name="categoryName" maxlength="120" placeholder="Ej: Deportes Xtream, Cine HD…">
+        </div>
+        <div class="import-section">
+          <label class="check"><input type="checkbox" name="skipDuplicates" checked> Verificar y omitir duplicados existentes</label>
+          <label class="check"><input type="checkbox" name="verifyOnline" checked> 📡 Verificar si están online antes de agregar</label>
+        </div>
+        <button class="btn primary block" type="submit">🔌 Importar desde Xtream</button>
+      </form>
+    </div>`;
+
+  el.innerHTML = `<div class="top"><h2>Contenido</h2>
+      <div class="row-acts shrink">
+        <button class="btn primary" data-act="itemForm" data-cat="${esc(q.c || '')}" data-type="${esc(defType)}">+ Agregar canal</button>
+        ${hasAnything ? '<button class="btn" data-act="enrichCatalogModal">✨ Portadas TMDB</button>' : ''}
+        ${hasAnything ? `<button class="btn danger" data-act="clearCatalogModal" data-cat="${esc(q.c || '')}">🗑️ Eliminar todos</button>` : ''}
+      </div></div>
+
+    <div class="content-kpis">
+      <button type="button" class="kpi-card ${activeView === 'catalogo' && activeType === 'live' ? 'on' : ''}" data-act="contentType" data-val="live">
+        <div class="kpi-top"><span>📺 TV en vivo</span></div>
+        <div class="kpi-val">${nf(counts.live)}</div>
+        <div class="kpi-sub">${plural(counts.liveCats, 'categoría', 'categorías')}</div>
+      </button>
+      <button type="button" class="kpi-card ${activeView === 'catalogo' && activeType === 'movie' ? 'on' : ''}" data-act="contentType" data-val="movie">
+        <div class="kpi-top"><span>🎬 Películas</span></div>
+        <div class="kpi-val">${nf(counts.movie)}</div>
+        <div class="kpi-sub">${plural(counts.movieCats, 'categoría', 'categorías')}</div>
+      </button>
+      <button type="button" class="kpi-card ${activeView === 'catalogo' && activeType === 'series' ? 'on' : ''}" data-act="contentType" data-val="series">
+        <div class="kpi-top"><span>🎞️ Series</span></div>
+        <div class="kpi-val">${nf(counts.series)}</div>
+        <div class="kpi-sub">${plural(counts.seriesCats, 'categoría', 'categorías')}</div>
+      </button>
+      <button type="button" class="kpi-card ${activeView === 'categorias' ? 'on' : ''}" data-act="contentView" data-v="categorias">
+        <div class="kpi-top"><span>🗂️ Categorías</span></div>
+        <div class="kpi-val">${nf(cats.length)}</div>
+        <div class="kpi-sub">${nf(totalCatalogItems)} contenidos totales</div>
+      </button>
+    </div>
+
+    <div id="importJobHost">${renderImportJobHtml(window.__activeImportJob)}</div>
+    ${reportHtml}
+
+    <div class="subnav" role="tablist">
+      <button type="button" class="${activeView === 'catalogo' ? 'on' : ''}" data-act="contentView" data-v="catalogo">📺 Catálogo <span class="badge">${nf(totalCatalogItems)}</span></button>
+      <button type="button" class="${activeView === 'categorias' ? 'on' : ''}" data-act="contentView" data-v="categorias">🗂️ Categorías <span class="badge">${cats.length}</span></button>
+      <button type="button" class="${activeView === 'importar' ? 'on' : ''}" data-act="contentView" data-v="importar">📥 Importar M3U / Xtream</button>
+    </div>
+
+    ${activeView === 'catalogo' ? catalogTabHtml : activeView === 'categorias' ? categoriesTabHtml : importTabHtml}`;
 
   $$('.item-logo', el).forEach((img) => img.addEventListener('error', () => img.remove()));
   const syncBulk = () => {
@@ -1123,9 +1210,6 @@ async function ownerContent(el, q) {
     const cid = e.target.value;
     location.hash = buildHash('contenido', { c: cid, s: q.s || '' });
   });
-  $$('[data-cat-link]', el).forEach((a) => a.addEventListener('click', () => {
-    if (location.hash === a.getAttribute('href')) $('#itemsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }));
   $$('[data-cat-order]').forEach((inp) => inp.addEventListener('change', async () => {
     try { await PATCH(`/api/owner/catalog/categories/${inp.dataset.catOrder}`, { sortOrder: Number(inp.value) || 0 }); toast('Orden guardado ✔', 'ok'); } catch (err) { toast(err.message, 'bad'); }
   }));
@@ -1650,6 +1734,8 @@ ACT.checkItemOnline = async (d) => {
 };
 ACT.toggleCat = async (d) => { await PATCH(`/api/owner/catalog/categories/${d.id}`, { hidden: d.hidden !== 'true' }); render(); };
 ACT.toggleItem = async (d) => { await PATCH(`/api/owner/catalog/items/${d.id}`, { [d.field]: d.val === 'true' }); render(); };
+ACT.contentView = (d) => { location.hash = buildHash('contenido', { v: d.v === 'catalogo' ? '' : d.v }); };
+ACT.catType = (d) => { location.hash = buildHash('contenido', { v: 'categorias', ct: d.val || '' }); };
 ACT.contentType = (d) => { const p = parseHash(); location.hash = buildHash('contenido', { t: d.val || '', s: p.q.s || '' }); };
 FORM.itemSearch = (d) => { location.hash = buildHash('contenido', { s: d.s, c: d.c, t: d.c ? '' : d.t }); };
 

@@ -21,8 +21,16 @@ async function call(method, path, { token, body, headers = {}, redirect = 'follo
   return { status: res.status, body: json, headers: res.headers };
 }
 async function step(name, fn) { await fn(); passed++; console.log('✔', name); }
+async function solveCaptcha(headers = {}) {
+  const r = await call('GET', '/api/captcha', { headers });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.captchaId && String(r.body.image).startsWith('data:image/svg+xml;base64,'));
+  const answer = await redis.get(`captcha:${r.body.captchaId}`);
+  assert.ok(answer, 'captcha guardado en Redis');
+  return { captchaId: r.body.captchaId, captchaAnswer: answer };
+}
 
-const owner = (await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS } })).body.token;
+const owner = (await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS, ...(await solveCaptcha()) } })).body.token;
 assert.ok(owner, 'login owner');
 
 let reseller, resellerId, demo, monthly, pack;
@@ -33,7 +41,7 @@ await step('Owner crea revendedor y le carga 10 créditos (transferencia con com
   assert.equal(noNote.status, 400);
   const c = await call('POST', '/api/owner/credits', { token: owner, body: { resellerId, amount: 10, source: 'manual_transfer', note: 'Transferencia BBVA #123' } });
   assert.equal(c.body.balance, 10);
-  reseller = (await call('POST', '/api/staff/login', { body: { username: `${P}rev`, password: 'clave123' } })).body.token;
+  reseller = (await call('POST', '/api/staff/login', { body: { username: `${P}rev`, password: 'clave123', ...(await solveCaptcha()) } })).body.token;
 });
 
 await step('Revendedor crea demo de 1 h (no descuenta créditos) con ficha de WhatsApp', async () => {
@@ -194,7 +202,7 @@ await step('Vinculación TV con código de 6 dígitos ingresado por el revendedo
 
 await step('Vinculación desde el celular del cliente (/activar con usuario y clave)', async () => {
   const start = await call('POST', '/api/device/pair/start', { body: { fingerprint: `${P}-tv-2`, name: 'LG cuarto', platform: 'webos' } });
-  const act = await call('POST', '/api/pair/activate', { body: { code: start.body.code, username: `${P}mes`, password: 'tele2024' } });
+  const act = await call('POST', '/api/pair/activate', { body: { code: start.body.code, username: `${P}mes`, password: 'tele2024', ...(await solveCaptcha()) } });
   assert.equal(act.status, 200, JSON.stringify(act.body));
   tv2 = (await call('GET', `/api/device/pair/poll?code=${start.body.code}&secret=${start.body.pollSecret}`)).body.token;
   assert.ok(tv2);
@@ -574,7 +582,7 @@ https://origen.example.com/series/${P}/dark2.mp4`;
 });
 
 await step('Sesión del panel: inactividad de 10 min (Redis), ping keepalive y revocación en logout', async () => {
-  const lg = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS } });
+  const lg = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS, ...(await solveCaptcha()) } });
   assert.equal(lg.status, 200);
   assert.equal(lg.body.idleTimeoutSeconds, 600);
   const tok = lg.body.token;
@@ -591,7 +599,7 @@ await step('Sesión del panel: inactividad de 10 min (Redis), ping keepalive y r
   assert.equal(afterIdle.body.error, 'session_expired');
 
   // Login nuevo + logout explícito revoca inmediatamente el token en el servidor
-  const lg2 = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS } });
+  const lg2 = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS, ...(await solveCaptcha()) } });
   const tok2 = lg2.body.token;
   const out = await call('POST', '/api/staff/logout', { token: tok2 });
   assert.equal(out.status, 200);
@@ -911,6 +919,79 @@ await step('Precisión verificador online: sin Range en HLS, fallback UA, reinte
   const cats = (await call('GET', '/api/owner/catalog/categories', { token: owner })).body;
   const sc = cats.find((c) => c.name === `${P} Strict1`);
   if (sc) await call('DELETE', `/api/owner/catalog/categories/${sc.id}`, { token: owner });
+});
+
+await step('Seguridad: robots.txt, cabeceras HTTP, CAPTCHA de un solo uso, honeypot, bloqueo por usuario y ticket único por equipo', async () => {
+  const rob = await call('GET', '/robots.txt');
+  assert.equal(rob.status, 200);
+  assert.ok(String(rob.body).includes('Disallow: /'));
+
+  const hdrs = (await call('GET', '/api/health', { headers: { 'x-forwarded-proto': 'https' } })).headers;
+  assert.equal(hdrs.get('x-content-type-options'), 'nosniff');
+  assert.equal(hdrs.get('x-frame-options'), 'DENY');
+  assert.equal(hdrs.get('cross-origin-opener-policy'), 'same-origin');
+  assert.equal(hdrs.get('x-robots-tag'), 'noindex, nofollow');
+  assert.ok(hdrs.get('permissions-policy')?.includes('camera=()'));
+  assert.ok(hdrs.get('strict-transport-security')?.includes('max-age='));
+
+  const secHdr = (n) => ({ 'cf-connecting-ip': `203.0.113.${n}`, 'x-forwarded-for': `203.0.113.${n}` });
+
+  // CAPTCHA: falta -> 400; incorrecto -> 400 y se quema (no permite reutilizarlo ni con la respuesta real)
+  const noCap = await call('POST', '/api/staff/login', { body: { username: OWNER_USER, password: OWNER_PASS }, headers: secHdr(1) });
+  assert.equal(noCap.status, 400); assert.equal(noCap.body.error, 'captcha_required');
+
+  const cap = await call('GET', '/api/captcha', { headers: secHdr(2) });
+  assert.equal(cap.status, 200);
+  assert.ok(!('code' in cap.body) && !('answer' in cap.body), 'no debe filtrar la respuesta');
+  const realAns = await redis.get(`captcha:${cap.body.captchaId}`);
+  const wrongCap = await call('POST', '/api/staff/login', {
+    body: { username: OWNER_USER, password: OWNER_PASS, captchaId: cap.body.captchaId, captchaAnswer: '00000' },
+    headers: secHdr(2),
+  });
+  assert.equal(wrongCap.status, 400); assert.equal(wrongCap.body.error, 'captcha_invalid');
+  const replayCap = await call('POST', '/api/staff/login', {
+    body: { username: OWNER_USER, password: OWNER_PASS, captchaId: cap.body.captchaId, captchaAnswer: realAns },
+    headers: secHdr(2),
+  });
+  assert.equal(replayCap.status, 400); assert.equal(replayCap.body.error, 'captcha_expired');
+
+  // Honeypot anti-bots
+  const hp = await call('POST', '/api/staff/login', {
+    body: { username: OWNER_USER, password: OWNER_PASS, website: 'https://bot.example', ...(await solveCaptcha(secHdr(3))) },
+    headers: secHdr(3),
+  });
+  assert.equal(hp.status, 400); assert.equal(hp.body.error, 'bot_detected');
+
+  // Bloqueo por usuario tras 5 intentos fallidos incluso rotando de IP
+  const lockUser = `${P}lockuser`;
+  for (let i = 1; i <= 5; i++) {
+    const h = secHdr(10 + i);
+    const fail = await call('POST', '/api/staff/login', {
+      body: { username: lockUser, password: 'wrongpassword', ...(await solveCaptcha(h)) },
+      headers: h,
+    });
+    assert.equal(fail.status, 401, `intento ${i}: ${JSON.stringify(fail.body)}`);
+  }
+  const locked = await call('POST', '/api/staff/login', {
+    body: { username: lockUser, password: 'wrongpassword', ...(await solveCaptcha(secHdr(99))) },
+    headers: secHdr(99),
+  });
+  assert.equal(locked.status, 429, JSON.stringify(locked.body));
+  assert.equal(locked.body.error, 'account_locked');
+  await redis.del(`lock:staff:user:${lockUser}`, `fail:staff:user:${lockUser}`);
+
+  // Clave de revendedor exige mínimo 8 caracteres
+  const weakRev = await call('POST', '/api/owner/resellers', { token: owner, body: { username: `${P}weakrev`, password: '123456' } });
+  assert.equal(weakRev.status, 400);
+
+  // /api/play revoca el ticket anterior del mismo equipo al pedir un stream nuevo
+  const p1 = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
+  assert.equal(p1.status, 200);
+  assert.equal((await call('GET', new URL(p1.body.streamUrl).pathname, { redirect: 'manual' })).status, 302);
+  const p2 = await call('POST', '/api/play', { token: tv, body: { itemId: items[0].id } });
+  assert.equal(p2.status, 200);
+  assert.equal((await call('GET', new URL(p1.body.streamUrl).pathname, { redirect: 'manual' })).status, 410, 'el ticket previo del mismo equipo debe revocarse');
+  assert.equal((await call('GET', new URL(p2.body.streamUrl).pathname, { redirect: 'manual' })).status, 302);
 });
 
 mockServer.close();

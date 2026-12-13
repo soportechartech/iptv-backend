@@ -1,11 +1,35 @@
 # Prueba del panel en navegador (Playwright). SOLO contra una base de prueba: crea rev_juan, ana_demo, packs, etc.
 # pip install playwright && python3 -m playwright install chromium
 # OWNER_USER=dueno OWNER_PASS='...' python3 test/panel_e2e.py
-import json, os, re, sys, threading, time, urllib.parse, urllib.request
+import json, os, re, socket, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from playwright.sync_api import sync_playwright, expect
 B=os.environ.get('BASE_URL','http://127.0.0.1:8090'); OUT=os.environ.get('SHOTS_DIR','/tmp/panel-shots'); os.makedirs(OUT, exist_ok=True)
 errors=[]; steps=[]
+
+def redis_get(key):
+    u = urllib.parse.urlparse(os.environ.get('REDIS_URL', 'redis://127.0.0.1:6379'))
+    host = u.hostname or '127.0.0.1'; port = u.port or 6379
+    with socket.create_connection((host, port), timeout=3) as s:
+        bkey = key.encode()
+        s.sendall(b'*2\r\n$3\r\nGET\r\n$' + str(len(bkey)).encode() + b'\r\n' + bkey + b'\r\n')
+        data = s.recv(1024).decode('utf-8', 'replace')
+    lines = data.split('\r\n')
+    return lines[1] if len(lines) >= 2 and lines[0].startswith('$') and lines[0] != '$-1' else ''
+
+def wait_captcha(pg, prev_id=''):
+    end = time.time() + 8
+    while time.time() < end:
+        try:
+            cid = pg.input_value('#captchaId')
+            src = pg.get_attribute('#captchaImg', 'src') or ''
+            if cid and cid != prev_id and src.startswith('data:image/svg+xml;base64,'):
+                ans = redis_get('captcha:' + cid)
+                if ans: return cid, ans
+        except Exception:
+            pass
+        time.sleep(0.1)
+    raise AssertionError(f'CAPTCHA no cargó (id={pg.input_value("#captchaId") if pg.query_selector("#captchaId") else None!r})')
 
 class MockStreamHandler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -78,8 +102,15 @@ with sync_playwright() as p:
     pg.goto(B+'/'); pg.wait_for_selector('#login:not(.hidden)')
     assert pg.get_attribute('#login form', 'autocomplete') == 'off', 'login form debe tener autocomplete=off'
     assert pg.get_attribute('#lp', 'autocomplete') == 'new-password', 'password debe evitar autologin'
-    pg.fill('#lu',os.environ.get('OWNER_USER','dueno')); pg.fill('#lp','mal'); pg.click('#login button[type=submit]'); assert 'incorrect' in toast(pg).lower() or 'usuario' in pg.inner_text('#toast').lower(), pg.inner_text('#toast'); ok('Login con clave mala muestra error: '+pg.inner_text('#toast'))
-    pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra y ve el Inicio')
+    cid1, ans1 = wait_captcha(pg)
+    pg.screenshot(path=f'{OUT}/owner-login-captcha.png')
+    pg.fill('#lu',os.environ.get('OWNER_USER','dueno')); pg.fill('#lp','mal'); pg.fill('#captchaInput','00000'); pg.click('#login button[type=submit]')
+    assert 'verificación' in toast(pg).lower(), pg.inner_text('#toast')
+    cid2, ans2 = wait_captcha(pg, prev_id=cid1)
+    ok('CAPTCHA: rechaza código incorrecto y regenera imagen automáticamente')
+    pg.fill('#lp','mal'); pg.fill('#captchaInput', ans2); pg.click('#login button[type=submit]'); assert 'incorrect' in toast(pg).lower() or 'usuario' in pg.inner_text('#toast').lower(), pg.inner_text('#toast'); ok('Login con clave mala muestra error: '+pg.inner_text('#toast'))
+    cid3, ans3 = wait_captcha(pg, prev_id=cid2)
+    pg.fill('#lp',os.environ.get('OWNER_PASS','ClaveSegura2026')); pg.fill('#captchaInput', ans3); pg.click('#login button[type=submit]'); pg.wait_for_selector('#app:not(.hidden)'); pg.wait_for_selector('text=clientes mensuales activos'); ok('Owner entra con CAPTCHA válido y ve el Inicio')
     # Verificar que NO guarda token en localStorage y que una pestaña nueva exige login (sin autologin del navegador)
     assert pg.evaluate("localStorage.getItem('panel.token')") is None, 'No debe guardar token en localStorage'
     tab2 = ctx.new_page(); hook(tab2); tab2.goto(B+'/panel/'); tab2.wait_for_selector('#login:not(.hidden)'); tab2.close()
@@ -117,12 +148,15 @@ with sync_playwright() as p:
     pg.fill('form[data-form=credits] input[name=amount]','15'); pg.fill('form[data-form=credits] input[name=note]','Transferencia BBVA #1234'); pg.click('form[data-form=credits] button[type=submit]'); t=toast(pg); assert 'Saldo nuevo: 20' in t, t; ok('Carga manual de 15 créditos → saldo 20')
     pg.click('button[data-act=closeModal]')
     pg.screenshot(path=f'{OUT}/owner-revendedores.png'); 
-    # Contenido M3U (destildar verifyOnline solo para URLs de ejemplo example.com)
-    pg.click('nav a[href="#/contenido"]'); pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    # Contenido: interfaz reorganizada con tarjetas resumen + 3 pestañas (Catálogo, Categorías, Importar)
+    pg.click('nav a[href="#/contenido"]'); pg.wait_for_selector('.content-kpis'); pg.wait_for_selector('.subnav')
+    pg.click('.subnav button[data-act=contentView][data-v=importar]'); pg.wait_for_selector('form[data-form=importM3U]')
+    pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     pg.uncheck('form[data-form=importM3U] input[name=verifyOnline]')
     m3u='#EXTM3U\n#EXTINF:-1 tvg-logo="" group-title="Noticias",Canal Noticias FAST\nhttps://example.com/live/noticias.m3u8\n#EXTINF:-1 group-title="Deportes",Deportes FAST\nhttps://example.com/live/deportes.m3u8\n#EXTINF:-1 group-title="Cine",Película propia\nhttps://example.com/vod/peli.mp4\n'
-    pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U: '+pg.inner_text('#toast'))
-    pg.wait_for_selector('td a:text-is("Noticias")'); pg.click('td a:text-is("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
+    pg.fill('textarea[name=m3uText]', m3u); pg.click('form[data-form=importM3U] button[type=submit]'); wait_text(pg,'#toast','Importado'); ok('Importación M3U desde pestaña Importar: '+pg.inner_text('#toast'))
+    pg.click('.subnav button[data-act=contentView][data-v=categorias]'); pg.wait_for_selector('td a:text-is("Noticias")')
+    pg.click('td a:text-is("Noticias")'); pg.wait_for_selector('text=Canal Noticias FAST')
     pg.click('button[data-act=toggleItem][data-field=hidden]'); pg.wait_for_selector('text=En mantenimiento'); ok('Canal puesto en mantenimiento desde el panel')
     # Agregar, probar verificador online (caído -> bloqueado, online -> agregado), verificar duplicado, editar y eliminar canal individual
     pg.click('.top button[data-act=itemForm]'); pg.wait_for_selector('form[data-form=item]')
@@ -152,16 +186,19 @@ with sync_playwright() as p:
     pg.wait_for_selector('td:has-text("Canal Música 4K")'); ok('Canal individual editado desde el panel')
     pg.click('button[data-act=deleteItem][data-title="Canal Música 4K"]'); wait_text(pg, '#toast', 'Canal eliminado')
     pg.wait_for_selector('text=No hay canales para este filtro.'); ok('Canal individual eliminado desde el panel')
-    # Ver canales de TV de una categoría con el botón "Ver" y eliminar categoría
+    # Pestaña Categorías: ver canales de una categoría y eliminar categoría vacía
+    pg.click('.subnav button[data-act=contentView][data-v=categorias]'); pg.wait_for_selector('#catsCard')
     pg.click('tr:has(a:text-is("Deportes")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Deportes FAST")'); ok('Categoría de TV "Deportes" muestra sus canales en Contenido')
+    pg.click('.subnav button[data-act=contentView][data-v=categorias]'); pg.wait_for_selector('#catsCard')
     pg.click('tr:has(a:text-is("Música")) button[data-act=deleteCategory]'); wait_text(pg, '#toast', 'Categoría eliminada')
-    assert pg.locator('td a:text-is("Música")').count() == 0; ok('Categoría "Música" eliminada desde el panel')
+    assert pg.locator('td a:text-is("Música")').count() == 0; ok('Categoría "Música" eliminada desde la pestaña Categorías')
     # Etapa 2 y 6: crear categoría manual, importar M3U con verificador online activo (omite 1 caído), sin mezclar TV/Películas y mover en lote
     pg.click('button[data-act=newCategoryForm]'); pg.wait_for_selector('form[data-form=newCategory]')
     pg.fill('form[data-form=newCategory] input[name=name]', 'TV Favoritos')
     pg.click('form[data-form=newCategory] button[type=submit]'); wait_text(pg, '#toast', 'creada')
-    pg.wait_for_selector('td a:text-is("TV Favoritos")'); ok('Etapa 2: categoría "TV Favoritos" creada manualmente')
+    pg.wait_for_selector('td a:text-is("TV Favoritos")'); pg.screenshot(path=f'{OUT}/owner-contenido-categorias.png'); ok('Etapa 2: categoría "TV Favoritos" creada manualmente')
+    pg.click('.subnav button[data-act=contentView][data-v=importar]'); pg.wait_for_selector('form[data-form=importM3U]')
     pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     pg.select_option('form[data-form=importM3U] select[name=importCat]', '__new__')
     pg.fill('form[data-form=importM3U] input[name=categoryName]', 'Cine 24hs TV')
@@ -179,13 +216,14 @@ with sync_playwright() as p:
     pg.fill('#xtreamForm input[name=password]', 'xpass')
     pg.click('#xtreamInspectBtn'); wait_text(pg, '#xtreamInfoMsg', 'Conectado')
     pg.wait_for_selector('#xtreamCatFilterWrap:not(.hidden)')
-    pg.screenshot(path=f'{OUT}/owner-xtream.png')
+    pg.screenshot(path=f'{OUT}/owner-contenido-importar.png')
     pg.click('#xtreamForm button[type=submit]'); wait_text(pg, '#toast', 'Xtream importado')
-    pg.wait_for_selector('td a:text-is("Xtream Deportes")')
+    pg.click('.subnav button[data-act=contentView][data-v=categorias]'); pg.wait_for_selector('td a:text-is("Xtream Deportes")')
     pg.click('tr:has(a:text-is("Xtream Deportes")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("ESPN Xtream HD")')
     assert 'Canal Caido Xtream' not in pg.inner_text('#itemsCard'); ok('Xtream Codes: conexión, categorías e importación filtrando caídos OK')
     # Importación grande (>40 enlaces) con verificador online en segundo plano + barra de progreso en vivo
+    pg.click('.subnav button[data-act=contentView][data-v=importar]'); pg.wait_for_selector('form[data-form=importM3U]')
     pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
     pg.check('form[data-form=importM3U] input[name=verifyOnline]')
     pg.select_option('form[data-form=importM3U] select[name=importCat]', '__new__')
@@ -200,14 +238,17 @@ with sync_playwright() as p:
     pg.screenshot(path=f'{OUT}/owner-import-progreso.png')
     pg.click('#importJobCard button[data-act=dismissImportJob]')
     ok('Importación grande en segundo plano con verificador online y barra de progreso OK (45 nuevos, 10 caídos omitidos)')
-    pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
-    pg.wait_for_selector('td:has-text("Cine Accion TV")')
-    # Verificar separación estricta: pestaña Películas NO debe mostrar canales de TV
-    pg.click('button[data-act=contentType][data-val=movie]')
-    pg.wait_for_selector('button[data-act=contentType][data-val=movie].on')
+    # Probar tarjeta KPI "TV en vivo" -> va directo a Catálogo filtrado y luego verificar separación estricta Películas
+    pg.click('.kpi-card[data-act=contentType][data-val=live]')
+    pg.wait_for_selector('#itemsCard'); pg.screenshot(path=f'{OUT}/owner-contenido-catalogo.png')
+    pg.click('.side button[data-act=toggleTheme]'); pg.screenshot(path=f'{OUT}/owner-contenido-catalogo-claro.png'); pg.click('.side button[data-act=toggleTheme]')
+    pg.click('#itemsCard button[data-act=contentType][data-val=movie]')
+    pg.wait_for_selector('#itemsCard button[data-act=contentType][data-val=movie].on')
     assert 'Cine Accion TV' not in pg.inner_text('#itemsCard'); ok('Etapa 6: canales TV con .mp4 no se mezclan en Películas')
-    # Seleccionar 2 canales desde la barra visible (funciona en PC y celular) y moverlos en lote a "TV Favoritos"
-    pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
+    # Filtrar por categoría desde el desplegable del Catálogo, seleccionar 2 canales y moverlos en lote a "TV Favoritos"
+    cine_val = pg.eval_on_selector('#contentCatFilter', 's => [...s.options].find(o => o.text.includes("Cine 24hs TV")).value')
+    pg.select_option('#contentCatFilter', cine_val)
+    pg.wait_for_selector('td:has-text("Cine Accion TV")')
     pg.wait_for_selector('#selPageItems'); pg.check('#selPageItems')
     pg.wait_for_selector('#bulkMoveBtn:not([disabled])')
     pg.screenshot(path=f'{OUT}/owner-etapa2-mover.png')
@@ -215,6 +256,7 @@ with sync_playwright() as p:
     target_val = pg.eval_on_selector('form[data-form=moveItems] select[name=target]', 's => [...s.options].find(o => o.text.includes("TV Favoritos")).value')
     pg.select_option('form[data-form=moveItems] select[name=target]', target_val)
     pg.click('form[data-form=moveItems] button[type=submit]'); wait_text(pg, '#toast', 'Se movieron 2 canales')
+    pg.click('.subnav button[data-act=contentView][data-v=categorias]'); pg.wait_for_selector('td a:text-is("TV Favoritos")')
     pg.click('tr:has(a:text-is("TV Favoritos")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Cine Accion TV")'); pg.wait_for_selector('td:has-text("Cine Comedia TV")'); ok('Etapa 2: 2 canales movidos en lote a "TV Favoritos"')
     # Eliminar todos los canales y categorías desde el modal y verificar
@@ -225,8 +267,8 @@ with sync_playwright() as p:
     ctx.storage_state(path='/tmp/owner.json')
     # ---------- REVENDEDOR (celular) ----------
     m=br.new_context(viewport={'width':390,'height':844}, is_mobile=True, has_touch=True, locale='es-AR', timezone_id='America/Argentina/Buenos_Aires'); r=m.new_page(); hook(r)
-    r.goto(B+'/panel/'); r.fill('#lu','rev_juan'); r.fill('#lp','JuanClave2026'); r.click('#login button[type=submit]'); r.wait_for_selector('text=créditos disponibles')
-    assert r.inner_text('.stat.big .n').strip()=='20'; ok('Revendedor entra desde el celular: saldo 20'); r.screenshot(path=f'{OUT}/rev-inicio-celular.png')
+    r.goto(B+'/panel/'); _, rans = wait_captcha(r); r.fill('#lu','rev_juan'); r.fill('#lp','JuanClave2026'); r.fill('#captchaInput', rans); r.click('#login button[type=submit]'); r.wait_for_selector('text=créditos disponibles')
+    assert r.inner_text('.stat.big .n').strip()=='20'; ok('Revendedor entra desde el celular con CAPTCHA: saldo 20'); r.screenshot(path=f'{OUT}/rev-inicio-celular.png')
     # Demo
     r.click('nav a[href="#/nuevo"]'); r.wait_for_selector('form[data-form=newCustomer]')
     r.fill('form[data-form=newCustomer] input[name=username]','ana_demo'); r.fill('input[name=phone]','5493511234567'); r.click('form[data-form=newCustomer] button[type=submit]')
@@ -250,11 +292,16 @@ with sync_playwright() as p:
     r.click('nav a[href="#/creditos"]'); r.wait_for_selector('text=Pack Plata'); r.screenshot(path=f'{OUT}/rev-creditos-celular.png', full_page=True)
     r.fill('input[name=creditsRequested]','10'); r.fill('input[name=amountArs]','30000'); r.fill('input[name=reference]','Op 555'); r.click('form[data-form=transferReport] button[type=submit]'); toast(r); r.wait_for_selector('text=Pendiente'); ok('Revendedor avisó una transferencia')
     r.click('nav a[href="#/movimientos"]'); r.wait_for_selector('text=Demo → mes completo'); ok('Movimientos del revendedor muestran el gasto')
-    # /activar from phone
+    # /activar from phone (con verificación de CAPTCHA)
     dev2=api('POST','/api/device/pair/start',{'fingerprint':'tv-cuarto-002','name':'TV Cuarto','platform':'webtv'})
     a=m.new_page(); hook(a); a.goto(B+'/activar?code='+dev2['code']); assert a.input_value('#code')==dev2['code']
-    a.fill('#u','ana_demo'); a.fill('#p','mala'); a.click('#btn'); bad=wait_text(a,'#msg')
-    a.fill('#p',pw); a.click('#btn'); wait_text(a,'#msg','Listo'); p2=api('GET',f"/api/device/pair/poll?code={dev2['code']}&secret={dev2['pollSecret']}"); tvtoken=p2['token']; ok('/activar: clave mala → "'+bad+'"; clave buena → '+a.inner_text('#msg'))
+    acid1, aans1 = wait_captcha(a)
+    a.screenshot(path=f'{OUT}/activar-captcha-celular.png')
+    a.fill('#u','ana_demo'); a.fill('#p','mala'); a.fill('#captchaInput','00000'); a.click('#btn'); bad_cap=wait_text(a,'#msg','verificación')
+    acid2, aans2 = wait_captcha(a, prev_id=acid1)
+    a.fill('#p','mala'); a.fill('#captchaInput', aans2); a.click('#btn'); bad=wait_text(a,'#msg','Usuario o clave')
+    acid3, aans3 = wait_captcha(a, prev_id=acid2)
+    a.fill('#p',pw); a.fill('#captchaInput', aans3); a.click('#btn'); wait_text(a,'#msg','Listo'); p2=api('GET',f"/api/device/pair/poll?code={dev2['code']}&secret={dev2['pollSecret']}"); tvtoken=p2['token']; ok('/activar: CAPTCHA malo → "'+bad_cap+'"; clave mala → "'+bad+'"; clave buena → '+a.inner_text('#msg'))
     a.screenshot(path=f'{OUT}/activar-celular.png')
     # ---------- OWNER aprueba ----------
     pg.click('nav a[href="#/inicio"]'); pg.wait_for_selector('text=Transferencias para aprobar'); pg.screenshot(path=f'{OUT}/owner-inicio.png', full_page=True)
@@ -291,11 +338,12 @@ with sync_playwright() as p:
     # Verificar cierre automático tras 10 minutos de inactividad en el panel
     pg.evaluate("() => { sessionStorage.setItem('panel.lastActivity', String(Date.now() - 11 * 60 * 1000)); window.dispatchEvent(new Event('focus')); }")
     pg.wait_for_selector('#login:not(.hidden)')
+    wait_captcha(pg)
     notice = pg.inner_text('#loginNotice')
     assert 'inactividad' in notice.lower(), notice
-    assert pg.input_value('#lu') == '' and pg.input_value('#lp') == ''
+    assert pg.input_value('#lu') == '' and pg.input_value('#lp') == '' and pg.input_value('#captchaInput') == ''
     pg.screenshot(path=f'{OUT}/owner-sesion-inactividad.png')
-    ok('Cierre de sesión automático tras 10 min de inactividad + campos limpios verificado: ' + notice)
+    ok('Cierre de sesión automático tras 10 min de inactividad + campos limpios + CAPTCHA renovado verificado: ' + notice)
     br.close()
 mock_srv.shutdown()
 print('\nERRORES DE NAVEGADOR:', errors if errors else 'ninguno')

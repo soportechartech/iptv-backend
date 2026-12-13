@@ -4,25 +4,36 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#000000">
+  <meta name="robots" content="noindex">
   <title>Activar TV · AstralTV</title>
-  <link rel="icon" href="/panel/logo.png?v=20261208-13" type="image/png">
-  <link rel="stylesheet" href="/panel/styles.css?v=20261208-13">
+  <link rel="icon" href="/panel/logo.png?v=20261213-17" type="image/png">
+  <link rel="stylesheet" href="/panel/styles.css?v=20261213-17">
 </head>
 <body>
   <section class="login">
-    <form id="f" autocomplete="on">
-      <div class="login-head"><h1 class="brand-row"><img class="brand-logo" src="/panel/logo.png?v=20261208-13" alt="AstralTV"><span>Activar TV</span></h1><button class="btn sm" type="button" id="themeBtn">☀️ Claro</button></div>
+    <form id="f" autocomplete="off">
+      <div class="login-head"><h1 class="brand-row"><img class="brand-logo" src="/panel/logo.png?v=20261213-17" alt="AstralTV"><span>Activar TV</span></h1><button class="btn sm" type="button" id="themeBtn">☀️ Claro</button></div>
       <p>Ingresá el código de 6 números que ves en la pantalla de la TV y tus datos de acceso.</p>
+      <input class="hp-field" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
       <label for="code">Código de la TV</label>
       <input id="code" name="code" class="code6" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
       <label for="u">Usuario</label>
-      <input id="u" name="username" autocapitalize="none" autocomplete="username" required>
+      <input id="u" name="username" autocapitalize="none" autocomplete="off" spellcheck="false" required>
       <label for="p">Clave</label>
-      <input id="p" name="password" type="password" autocomplete="current-password" required>
+      <input id="p" name="password" type="password" autocomplete="new-password" required>
+      <div class="captcha-box">
+        <label for="captchaInput">🛡️ Verificación de seguridad</label>
+        <div class="captcha-row">
+          <img id="captchaImg" class="captcha-img" alt="Código de verificación">
+          <button class="btn sm shrink" type="button" id="refreshCaptchaBtn" title="Cargar otro código">🔄</button>
+        </div>
+        <input type="hidden" name="captchaId" id="captchaId">
+        <input id="captchaInput" name="captchaAnswer" class="captcha-input" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Escribí los 5 caracteres" required>
+      </div>
       <button class="btn primary block" type="submit" id="btn">Activar</button>
       <div id="msg" class="cost hidden" style="margin-top:14px"></div>
     </form>
   </section>
-  <script type="module" src="/activar/activar.js?v=20261208-13"></script>
+  <script type="module" src="/activar/activar.js?v=20261213-17"></script>
 </body>
 </html>
