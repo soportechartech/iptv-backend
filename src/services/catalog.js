@@ -1,7 +1,8 @@
 import { q, tx } from '../db.js';
 import { HttpError } from '../errors.js';
 import { cleanTitleForSearch, scheduleAutoEnrich, scheduleAutoEnrichBatch } from './tmdb.js';
-import { checkStreamOnline, checkStreamsBatch, assertCheckBatchLimit } from './streamCheck.js';
+import { checkStreamOnline, checkStreamsBatch } from './streamCheck.js';
+import { startImportJob } from './importJobs.js';
 
 // Parser M3U/M3U8 extendido: #EXTINF:-1 tvg-id="" tvg-logo="" group-title="",Nombre
 export function parseM3U(text) {
@@ -131,27 +132,42 @@ export async function checkCatalogDuplicate({ type = 'live', title = '', sourceU
   };
 }
 
+const SYNC_ONLINE_LIMIT = 40;
+const CHUNK_SIZE = 50;
+
 /**
  * Pipeline compartido de importación (usado por M3U y por Xtream Codes).
  * Cada entrada acepta: { title, url, attrs?: { 'group-title', 'tvg-logo', 'tvg-id', type }, metadata?: object }.
+ * Si verifyOnline=true y hay más de 40 enlaces nuevos, corre automáticamente en segundo plano por tandas
+ * de 50 sin límite de cantidad y con progreso en vivo (evita timeout de Cloudflare y protege la netbook).
  */
 export async function importCatalogEntries(entries, {
-  mode = 'merge', defaultType = 'live',
+  mode = 'merge', defaultType = 'live', source = 'm3u', asyncMode = 'auto',
   strictType = true, skipDuplicates = false, verifyOnline = false, categoryId = null, categoryName = null, forceCategory = false,
 } = {}) {
   if (!['merge', 'replace'].includes(mode)) throw new HttpError(400, 'invalid_mode', "mode: 'merge' o 'replace'");
   if (!['live', 'movie', 'series'].includes(defaultType)) throw new HttpError(400, 'invalid_type', 'defaultType: live, movie o series');
   if (!Array.isArray(entries) || !entries.length) throw new HttpError(400, 'empty_m3u', 'La lista no tiene canales válidos');
 
-  // Verificar online ANTES de abrir la transacción SQL para no retener conexiones de Postgres
-  let onlineMap = null;
+  // Validar categoría fija antes de iniciar cualquier trabajo en segundo plano
+  let preFixedCat = null;
+  if (categoryId) {
+    let cr;
+    try { cr = await q('select id, name, type from catalog_categories where id=$1', [categoryId]); }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría no encontrada'); throw err; }
+    if (!cr.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
+    preFixedCat = cr.rows[0];
+  }
+  const fallbackCatName = String(categoryName ?? '').trim().slice(0, 120) || null;
+
+  // Calcular cuántos enlaces únicos nuevos requieren verificación online
+  let urlsToCheck = [];
   if (verifyOnline) {
     const preDup = skipDuplicates ? await buildDuplicateIndex({ query: q }) : null;
-    const urlsToCheck = [];
     const seenUrls = new Set();
     for (const e of entries) {
       const attrs = e.attrs ?? {};
-      const type = strictType ? defaultType : guessType({ ...e, attrs }, defaultType);
+      const type = preFixedCat && forceCategory ? preFixedCat.type : (strictType ? defaultType : guessType({ ...e, attrs }, defaultType));
       const baseMeta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
       const meta = type === 'series' ? { ...(seriesInfo(e.title) ?? {}), ...baseMeta } : baseMeta;
       if (preDup && preDup.find(type, e.title, e.url, meta)) continue;
@@ -159,20 +175,153 @@ export async function importCatalogEntries(entries, {
       seenUrls.add(e.url);
       urlsToCheck.push(e.url);
     }
-    assertCheckBatchLimit(urlsToCheck.length, 500);
-    onlineMap = await checkStreamsBatch(urlsToCheck, { concurrency: 12 });
   }
 
+  // Modo en segundo plano para listas medianas/grandes con verificación online (sin tope de 500)
+  const runAsync = verifyOnline && (asyncMode === 'async' || (asyncMode === 'auto' && urlsToCheck.length > SYNC_ONLINE_LIMIT));
+  if (runAsync) {
+    const workEntries = entries;
+    const job = startImportJob({
+      source,
+      defaultType,
+      entries: workEntries.length,
+      toCheck: urlsToCheck.length,
+      runner: async (j) => {
+        const dupIdx = skipDuplicates ? await buildDuplicateIndex({ query: q }) : null;
+        const catIds = new Map();
+        const probedUrls = new Map();
+        const seen = [];
+
+        for (let start = 0; start < workEntries.length; start += CHUNK_SIZE) {
+          if (j.cancelRequested) break;
+          const slice = workEntries.slice(start, start + CHUNK_SIZE);
+          const pending = [];
+          const chunkUrls = [];
+          const chunkUrlSet = new Set();
+
+          for (let offset = 0; offset < slice.length; offset++) {
+            const idx = start + offset;
+            const e = slice[offset];
+            const attrs = e.attrs ?? {};
+            const type = preFixedCat && forceCategory ? preFixedCat.type : (strictType ? defaultType : guessType({ ...e, attrs }, defaultType));
+            const baseMeta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
+            const meta = type === 'series' ? { ...(seriesInfo(e.title) ?? {}), ...baseMeta } : baseMeta;
+            if (dupIdx) {
+              const dup = dupIdx.find(type, e.title, e.url, meta);
+              if (dup) {
+                j.skipped++;
+                j.processed++;
+                if (dup.match?.id) seen.push(dup.match.id);
+                continue;
+              }
+            }
+            pending.push({ idx, e, attrs, type, meta });
+            if (!probedUrls.has(e.url) && !chunkUrlSet.has(e.url)) {
+              chunkUrlSet.add(e.url);
+              chunkUrls.push(e.url);
+            }
+          }
+
+          if (chunkUrls.length && !j.cancelRequested) {
+            const resMap = await checkStreamsBatch(chunkUrls, {
+              concurrency: 25,
+              timeoutMs: 3500,
+              onProgress: () => {
+                j.checked++;
+                j.updatedAt = new Date().toISOString();
+              },
+              shouldStop: () => j.cancelRequested,
+            });
+            for (const [u, r] of resMap.entries()) probedUrls.set(u, r);
+          }
+
+          if (j.cancelRequested) break;
+
+          const toSave = [];
+          for (const item of pending) {
+            const probe = probedUrls.get(item.e.url);
+            if (!probe?.online) {
+              j.offline++;
+              j.processed++;
+              if (j.offlineSamples.length < 30) {
+                j.offlineSamples.push({ title: String(item.e.title ?? '').slice(0, 120), reason: probe?.reason || 'Offline' });
+              }
+              continue;
+            }
+            // Evitar duplicados internos dentro de la misma tanda
+            if (dupIdx) {
+              const dup = dupIdx.find(item.type, item.e.title, item.e.url, item.meta);
+              if (dup) {
+                j.skipped++;
+                j.processed++;
+                if (dup.match?.id) seen.push(dup.match.id);
+                continue;
+              }
+            }
+            toSave.push(item);
+          }
+
+          if (toSave.length) {
+            await tx(async (c) => {
+              for (const { idx, e, attrs, type, meta } of toSave) {
+                let cid;
+                if (preFixedCat && (forceCategory || !attrs['group-title'])) {
+                  if (preFixedCat.type === type) {
+                    cid = preFixedCat.id;
+                    catIds.set(`${type}|${preFixedCat.name}`, preFixedCat.id);
+                  }
+                }
+                if (!cid) {
+                  const catName = (forceCategory && fallbackCatName ? fallbackCatName : (attrs['group-title'] || fallbackCatName || 'General')).slice(0, 120);
+                  const ck = `${type}|${catName}`;
+                  if (!catIds.has(ck)) {
+                    const r = await c.query(
+                      `insert into catalog_categories (name, type, sort_order) values ($1,$2,(select coalesce(max(sort_order),0)+1 from catalog_categories))
+                       on conflict (name, type) do update set name=excluded.name returning id`, [catName, type]);
+                    catIds.set(ck, r.rows[0].id);
+                  }
+                  cid = catIds.get(ck);
+                }
+                const title = String(e.title ?? 'Sin nombre').slice(0, 300);
+                const r = await c.query(
+                  `insert into catalog_items (category_id, type, title, logo_url, source_url, tvg_id, sort_order, metadata)
+                   values ($1,$2,$3,$4,$5,$6,$7,$8)
+                   on conflict (source_url) do update set category_id=excluded.category_id, type=excluded.type, title=excluded.title,
+                       logo_url=coalesce(excluded.logo_url, catalog_items.logo_url), tvg_id=excluded.tvg_id,
+                       metadata=catalog_items.metadata || excluded.metadata, updated_at=now()
+                   returning (xmax = 0) as inserted, id`,
+                  [cid, type, title, attrs['tvg-logo'] || null, e.url, attrs['tvg-id'] || null, idx, JSON.stringify(meta)]);
+                if (r.rows[0].inserted) j.inserted++; else j.updated++;
+                j.processed++;
+                seen.push(r.rows[0].id);
+                if (dupIdx) dupIdx.add({ id: r.rows[0].id, type, title, source_url: e.url, metadata: meta });
+              }
+            });
+            j.categories = catIds.size;
+          }
+          j.updatedAt = new Date().toISOString();
+          await new Promise((r) => setImmediate(r));
+        }
+
+        if (mode === 'replace' && !j.cancelRequested) {
+          const h = await q('update catalog_items set hidden=true, updated_at=now() where not (id = any($1::uuid[])) and not hidden', [seen]);
+          j.hidden = h.rowCount;
+        }
+        if ((defaultType === 'movie' || defaultType === 'series') && j.inserted > 0) {
+          scheduleAutoEnrichBatch(defaultType);
+        }
+      },
+    });
+    return { async: true, job };
+  }
+
+  // Modo rápido sincrónico (sin verificación online o listas chicas <= 40 enlaces nuevos)
+  const onlineMap = verifyOnline && urlsToCheck.length
+    ? await checkStreamsBatch(urlsToCheck, { concurrency: 15 })
+    : (verifyOnline ? new Map() : null);
+
   return tx(async (c) => {
-    let fixedCat = null;
-    if (categoryId) {
-      let cr;
-      try { cr = await c.query('select id, name, type from catalog_categories where id=$1', [categoryId]); }
-      catch (err) { if (err.code === '22P02') throw new HttpError(404, 'category_not_found', 'Categoría no encontrada'); throw err; }
-      if (!cr.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
-      fixedCat = cr.rows[0];
-    }
-    const fallbackCatName = String(categoryName ?? '').trim().slice(0, 120) || null;
+    const fixedCat = preFixedCat;
     const dupIdx = skipDuplicates ? await buildDuplicateIndex(c) : null;
     const catIds = new Map();
     let inserted = 0, updated = 0, skipped = 0, offline = 0;
@@ -195,7 +344,7 @@ export async function importCatalogEntries(entries, {
         const probe = onlineMap.get(e.url);
         if (!probe?.online) {
           offline++;
-          if (offlineSamples.length < 20) offlineSamples.push({ title: String(e.title ?? '').slice(0, 120), reason: probe?.reason || 'Offline' });
+          if (offlineSamples.length < 30) offlineSamples.push({ title: String(e.title ?? '').slice(0, 120), reason: probe?.reason || 'Offline' });
           continue;
         }
       }
@@ -254,7 +403,7 @@ export async function importCatalogEntries(entries, {
  *  categoryId / categoryName + forceCategory: permite asignar o crear categoría al importar
  */
 export async function importM3U({
-  m3uText, m3uUrl, mode = 'merge', defaultType = 'live',
+  m3uText, m3uUrl, mode = 'merge', defaultType = 'live', asyncMode = 'auto',
   strictType = true, skipDuplicates = false, verifyOnline = false, categoryId = null, categoryName = null, forceCategory = false,
 }) {
   if (!['merge', 'replace'].includes(mode)) throw new HttpError(400, 'invalid_mode', "mode: 'merge' o 'replace'");
@@ -267,7 +416,7 @@ export async function importM3U({
   }
   const entries = parseM3U(text);
   if (!entries.length) throw new HttpError(400, 'empty_m3u', 'La lista no tiene canales válidos');
-  return importCatalogEntries(entries, { mode, defaultType, strictType, skipDuplicates, verifyOnline, categoryId, categoryName, forceCategory });
+  return importCatalogEntries(entries, { mode, defaultType, source: 'm3u', asyncMode, strictType, skipDuplicates, verifyOnline, categoryId, categoryName, forceCategory });
 }
 
 const VALID_TYPES = ['live', 'movie', 'series'];

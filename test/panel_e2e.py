@@ -185,6 +185,21 @@ with sync_playwright() as p:
     pg.click('tr:has(a:text-is("Xtream Deportes")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("ESPN Xtream HD")')
     assert 'Canal Caido Xtream' not in pg.inner_text('#itemsCard'); ok('Xtream Codes: conexión, categorías e importación filtrando caídos OK')
+    # Importación grande (>40 enlaces) con verificador online en segundo plano + barra de progreso en vivo
+    pg.click('form[data-form=importM3U] .seg span:has-text("Pegar texto")')
+    pg.check('form[data-form=importM3U] input[name=verifyOnline]')
+    pg.select_option('form[data-form=importM3U] select[name=importCat]', '__new__')
+    pg.fill('form[data-form=importM3U] input[name=categoryName]', 'Lote Masivo Online')
+    big_m3u = ['#EXTM3U'] + [f'#EXTINF:-1,Masivo Vivo {i}\n{MOCK_URL}/live/ok.m3u8?b={i}' for i in range(1, 46)] + [f'#EXTINF:-1,Masivo Caido {i}\n{MOCK_URL}/live/dead.m3u8?b={i}' for i in range(1, 11)]
+    pg.fill('textarea[name=m3uText]', '\n'.join(big_m3u))
+    pg.click('form[data-form=importM3U] button[type=submit]')
+    pg.wait_for_selector('#importJobCard')
+    wait_text(pg, '#importJobCard', 'Completada', timeout=20)
+    card_txt = pg.inner_text('#importJobCard')
+    assert '45 nuevos' in card_txt and '10 caídos omitidos' in card_txt, card_txt
+    pg.screenshot(path=f'{OUT}/owner-import-progreso.png')
+    pg.click('#importJobCard button[data-act=dismissImportJob]')
+    ok('Importación grande en segundo plano con verificador online y barra de progreso OK (45 nuevos, 10 caídos omitidos)')
     pg.click('tr:has(a:text-is("Cine 24hs TV")) button[data-act=openCategory]')
     pg.wait_for_selector('td:has-text("Cine Accion TV")')
     # Verificar separación estricta: pestaña Películas NO debe mostrar canales de TV
