@@ -6,12 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 
 /** Estado compartido de la app (cuenta, inicio, catálogos ya descargados, progreso, favoritos). */
 object Store {
     var brand by mutableStateOf("AstralTV")
     var darkMode by mutableStateOf(true)
     var refreshing by mutableStateOf(false)
+    var refreshNotice by mutableStateOf<String?>(null)
     var me by mutableStateOf<Me?>(null)
     var home by mutableStateOf<Home?>(null)
     val catalogs = mutableStateMapOf<String, List<Category>>()
@@ -25,7 +27,7 @@ object Store {
     }
 
     fun clear() {
-        me = null; home = null
+        me = null; home = null; refreshNotice = null
         catalogs.clear(); favorites.clear(); progress.clear()
     }
 
@@ -42,21 +44,41 @@ object Store {
         return Api.catalog(type).also { catalogs[type] = it }
     }
 
-    /** Recarga cuenta, inicio y catálogo sin reiniciar la app (pull-to-refresh / botón Actualizar). */
+    /**
+     * Recarga cuenta, inicio y catálogo activo sin desmontar la pantalla ni reiniciar la app.
+     * En celular se invoca al deslizar hacia abajo; en Android TV desde el botón de la barra lateral.
+     */
     suspend fun refreshAll(activeType: String? = null) {
         if (refreshing) return
         refreshing = true
+        val started = System.currentTimeMillis()
+        var msg: String? = null
         try {
+            brand = Api.brand()
             val freshMe = Api.me()
             me = freshMe
             if (freshMe.accessOk) {
                 loadHome()
                 val freshActive = activeType?.let { Api.catalog(it) }
-                catalogs.clear()
-                if (activeType != null && freshActive != null) catalogs[activeType] = freshActive
+                // Actualizar primero el catálogo visible y luego invalidar los demás para evitar parpadeo/desmontaje
+                if (activeType != null && freshActive != null) {
+                    catalogs[activeType] = freshActive
+                }
+                catalogs.keys.toList().forEach { k ->
+                    if (k != activeType) catalogs.remove(k)
+                }
             }
+            msg = "✓ Catálogo actualizado"
+        } catch (e: ApiException) {
+            msg = e.message ?: "No se pudo actualizar"
+        } catch (_: Exception) {
+            msg = "No se pudo actualizar"
         } finally {
+            // Duración mínima para que el indicador de PullToRefresh en Material3 se cierre siempre sin trabarse
+            val elapsed = System.currentTimeMillis() - started
+            if (elapsed < 380L) delay(380L - elapsed)
             refreshing = false
+            refreshNotice = msg
         }
     }
 

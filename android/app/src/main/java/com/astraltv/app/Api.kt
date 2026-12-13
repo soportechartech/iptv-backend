@@ -93,7 +93,11 @@ object Api {
                 method == "POST" || method == "PUT" -> "{}".toRequestBody(json)
                 else -> null
             }
-            val req = Request.Builder().url(base + path).method(method, rb).header("User-Agent", userAgent)
+            val req = Request.Builder()
+                .url(base + path)
+                .method(method, rb)
+                .header("User-Agent", userAgent)
+                .header("Cache-Control", "no-cache")
             val token = Prefs.token
             if (auth && token != null) req.header("Authorization", "Bearer $token")
             val resp = try {
