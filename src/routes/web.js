@@ -21,6 +21,9 @@ const SECURITY = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  'cross-origin-opener-policy': 'same-origin',
+  'x-robots-tag': 'noindex, nofollow',
   'content-security-policy': "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 // La Web App TV reproduce video del origen (redirigido desde /s/<ticket>): necesita media/connect hacia afuera y workers blob: de hls.js
@@ -84,6 +87,7 @@ function sendTvDisabled(reply) {
 }
 
 export default async function webRoutes(app) {
+  app.get('/robots.txt', async (req, reply) => reply.header('content-type', 'text/plain; charset=utf-8').send('User-agent: *\nDisallow: /\n'));
   // Un Smart TV que entra a la raíz va a /tv/ solo si la Web App está habilitada; el resto, al panel
   app.get('/', async (req, reply) => reply.redirect(config.enableWebTv && TV_UA.test(req.headers['user-agent'] ?? '') ? '/tv/' : '/panel/'));
   app.get('/panel', async (req, reply) => reply.redirect('/panel/'));

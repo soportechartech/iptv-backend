@@ -4,6 +4,7 @@ import rateLimit from '@fastify/rate-limit';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { redis } from './redis.js';
+import { clientIp } from './services/security.js';
 import staffRoutes from './routes/staff.js';
 import ownerRoutes from './routes/owner.js';
 import resellerRoutes from './routes/reseller.js';
@@ -15,7 +16,19 @@ export async function buildApp() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' }, trustProxy: config.trustProxy, bodyLimit: 2 * 1024 * 1024 });
 
   await app.register(cors, { origin: config.corsOrigins.length ? config.corsOrigins : false });
-  await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute' });
+  await app.register(rateLimit, { global: true, max: 300, timeWindow: '1 minute', keyGenerator: (req) => clientIp(req) });
+
+  app.addHook('onSend', async (req, reply) => {
+    if (!reply.hasHeader('x-content-type-options')) reply.header('x-content-type-options', 'nosniff');
+    if (!reply.hasHeader('x-frame-options')) reply.header('x-frame-options', 'DENY');
+    if (!reply.hasHeader('referrer-policy')) reply.header('referrer-policy', 'no-referrer');
+    if (!reply.hasHeader('permissions-policy')) reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    if (!reply.hasHeader('cross-origin-opener-policy')) reply.header('cross-origin-opener-policy', 'same-origin');
+    if (!reply.hasHeader('x-robots-tag')) reply.header('x-robots-tag', 'noindex, nofollow');
+    if (req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https') {
+      reply.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    }
+  });
 
   app.setErrorHandler((err, req, reply) => {
     const status = err.status ?? err.statusCode ?? 500;

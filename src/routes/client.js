@@ -8,14 +8,29 @@ import { acquireScreen, releaseScreen, holdsScreen } from '../services/screens.j
 import { startPairing, pollPairing, activatePairing, guardAttempts, upsertDevice } from '../services/pairing.js';
 import { clientCatalog, getPlayableItem, resolveStreamUrl, streamFormat } from '../services/catalog.js';
 import { getSettings } from '../services/settings.js';
+import { verifyCaptcha } from '../services/captcha.js';
+import { assertNoHoneypot, clearLoginFailures, clientIp, dummyPasswordCheck, guardLogin, recordLoginFailure } from '../services/security.js';
 import { randomToken } from '../util.js';
 
 export default async function clientRoutes(app) {
   // ---------- Ingreso ----------
   app.post('/api/device/login', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
     const b = req.body ?? {};
-    const u = (await q(`select * from users where username=$1 and role='customer'`, [String(b.username ?? '').toLowerCase()])).rows[0];
-    if (!u || !(await verifyPassword(b.password, u.password_hash))) throw new HttpError(401, 'bad_credentials', 'Usuario o clave incorrectos');
+    const ip = clientIp(req);
+    const username = String(b.username ?? '').trim().toLowerCase();
+    await guardLogin('customer', username, ip);
+    const u = (await q(`select * from users where username=$1 and role='customer'`, [username])).rows[0];
+    if (!u) {
+      await dummyPasswordCheck(b.password);
+      await recordLoginFailure('customer', username, ip);
+      throw new HttpError(401, 'bad_credentials', 'Usuario o clave incorrectos');
+    }
+    const valid = await verifyPassword(b.password, u.password_hash);
+    if (!valid) {
+      await recordLoginFailure('customer', username, ip);
+      throw new HttpError(401, 'bad_credentials', 'Usuario o clave incorrectos');
+    }
+    await clearLoginFailures('customer', username, ip);
     await assertCanWatch(u.id);
     const deviceId = await upsertDevice(u.id, b);
     return { token: signDevice(u.id, deviceId), deviceId };
@@ -25,14 +40,29 @@ export default async function clientRoutes(app) {
   app.post('/api/device/pair/start', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => startPairing(req.body ?? {}));
   // TV: consulta cada 3 s hasta que alguien active el código
   app.get('/api/device/pair/poll', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => pollPairing(req.query.code, req.query.secret));
-  // Celular del cliente (página /activar): código + usuario y clave
+  // Celular del cliente (página /activar): código + usuario y clave + CAPTCHA
   app.post('/api/pair/activate', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-    await guardAttempts(req.ip);
     const b = req.body ?? {};
-    const u = (await q(`select * from users where username=$1 and role='customer'`, [String(b.username ?? '').toLowerCase()])).rows[0];
-    if (!u || !(await verifyPassword(b.password, u.password_hash))) throw new HttpError(401, 'bad_credentials', 'Usuario o clave incorrectos');
+    const ip = clientIp(req);
+    const username = String(b.username ?? '').trim().toLowerCase();
+    assertNoHoneypot(b);
+    await guardAttempts(ip);
+    await guardLogin('customer', username, ip);
+    await verifyCaptcha(b.captchaId, b.captchaAnswer);
+    const u = (await q(`select * from users where username=$1 and role='customer'`, [username])).rows[0];
+    if (!u) {
+      await dummyPasswordCheck(b.password);
+      await recordLoginFailure('customer', username, ip);
+      throw new HttpError(401, 'bad_credentials', 'Usuario o clave incorrectos');
+    }
+    const valid = await verifyPassword(b.password, u.password_hash);
+    if (!valid) {
+      await recordLoginFailure('customer', username, ip);
+      throw new HttpError(401, 'bad_credentials', 'Usuario o clave incorrectos');
+    }
+    await clearLoginFailures('customer', username, ip);
     await assertCanWatch(u.id);
-    const r = await activatePairing(b.code, u.id, req.ip);
+    const r = await activatePairing(b.code, u.id, ip);
     return { activated: true, deviceName: r.deviceName };
   });
 
@@ -104,14 +134,17 @@ export default async function clientRoutes(app) {
     priv.delete('/api/favorites/:itemId', async (req) => { await q('delete from favorites where customer_id=$1 and item_id=$2', [req.customer.id, req.params.itemId]); return { favorite: false }; });
 
     // ---------- Reproducción ----------
-    // Valida vencimiento + tope de pantallas y entrega un enlace temporal propio (la URL real nunca viaja en el catálogo)
-    priv.post('/api/play', async (req) => {
+    // Valida vencimiento + tope de pantallas y entrega un enlace temporal único por equipo (revoca el ticket anterior)
+    priv.post('/api/play', { config: { rateLimit: { max: 25, timeWindow: '1 minute' } } }, async (req) => {
       const sub = await assertCanWatch(req.customer.id);
       const item = await getPlayableItem(req.body?.itemId);
       const screens = await acquireScreen(req.customer.id, req.deviceId, sub.max_screens);
       const ttl = Math.max(1, Math.min(config.ticketMaxSeconds, Math.floor((new Date(sub.expires_at).getTime() - Date.now()) / 1000)));
       const ticket = randomToken(24);
+      const prevTicket = await redis.get(`devticket:${req.deviceId}`);
+      if (prevTicket) await redis.del(`ticket:${prevTicket}`);
       await redis.set(`ticket:${ticket}`, JSON.stringify({ itemId: item.id, customerId: req.customer.id, deviceId: req.deviceId }), 'EX', ttl);
+      await redis.set(`devticket:${req.deviceId}`, ticket, 'EX', ttl);
       q('update devices set last_seen_at=now() where id=$1', [req.deviceId]).catch(() => {});
       return {
         streamUrl: `${config.publicBaseUrl}/s/${ticket}`, format: streamFormat(item), ticketExpiresIn: ttl, subscriptionExpiresAt: sub.expires_at,
@@ -137,7 +170,7 @@ export default async function clientRoutes(app) {
   });
 
   // Enlace temporal: revalida todo en cada apertura y redirige al origen
-  app.get('/s/:ticket', async (req, reply) => {
+  app.get('/s/:ticket', { config: { rateLimit: { max: 40, timeWindow: '1 minute' } } }, async (req, reply) => {
     const raw = await redis.get(`ticket:${req.params.ticket}`);
     if (!raw) throw new HttpError(410, 'ticket_expired', 'Enlace vencido');
     const t = JSON.parse(raw);

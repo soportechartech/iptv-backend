@@ -36,7 +36,7 @@ export default async function ownerRoutes(app) {
   app.post('/api/owner/resellers', async (req) => {
     const b = req.body ?? {};
     const username = normUsername(b.username);
-    const hash = await hashPassword(checkPassword(b.password));
+    const hash = await hashPassword(checkPassword(b.password, 8));
     return tx(async (c) => {
       if ((await c.query('select 1 from users where username=$1', [username])).rowCount) throw new HttpError(409, 'username_taken', `El usuario "${username}" ya existe`);
       const u = (await c.query(
@@ -61,7 +61,7 @@ export default async function ownerRoutes(app) {
     if (b.dailyDemoLimit !== undefined) add('daily_demo_limit', b.dailyDemoLimit === null ? null : intIn(b.dailyDemoLimit, 0, 1000, 'dailyDemoLimit'));
     if (b.displayName !== undefined) add('display_name', b.displayName);
     if (b.phone !== undefined) add('phone', b.phone);
-    if (b.password !== undefined) add('password_hash', await hashPassword(checkPassword(b.password)));
+    if (b.password !== undefined) add('password_hash', await hashPassword(checkPassword(b.password, 8)));
     if (!sets.length) throw new HttpError(400, 'nothing_to_update', 'Nada para actualizar');
     params.push(req.params.id);
     const r = await q(`update users set ${sets.join(', ')}, updated_at=now() where id=$${params.length} and role='reseller'
