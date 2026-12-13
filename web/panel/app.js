@@ -842,6 +842,11 @@ function fmtDuration(sec) {
   const m = Math.floor(s / 60), r = s % 60;
   return r ? `${m} min ${r} s` : `${m} min`;
 }
+function offlineReasonsHtml(reasons) {
+  const entries = Object.entries(reasons || {}).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) return '';
+  return `<p class="small muted" style="margin:0 0 6px">Motivos de omisión: ${entries.map(([k, v]) => `${esc(k)} (<b>${Number(v).toLocaleString('es-AR')}</b>)`).join(' · ')}</p>`;
+}
 function renderImportJobHtml(job) {
   if (!job) return '';
   const srcLabel = job.source === 'xtream' ? 'Xtream Codes' : 'M3U';
@@ -875,6 +880,7 @@ function renderImportJobHtml(job) {
       <p class="small" style="margin:0 0 6px">
         <b>${n(job.inserted)}</b> nuevos · <b>${n(job.updated)}</b> actualizados${job.skipped ? ` · <b>${n(job.skipped)}</b> duplicados` : ''}${job.offline ? ` · <span class="badge bad">${n(job.offline)} caídos omitidos</span>` : ''}${job.hidden ? ` · <b>${n(job.hidden)}</b> ocultos` : ''}
       </p>
+      ${offlineReasonsHtml(job.offlineReasons)}
       ${running ? '<p class="small muted" style="margin:0">Los canales que dan online se van guardando por tandas en el servidor. Podés seguir usando el panel mientras avanza.</p>' : ''}
       ${job.error ? `<p class="small" style="color:var(--bad);margin:4px 0 0">${esc(job.error)}</p>` : ''}
       ${!running && job.offlineSamples?.length ? `<details><summary class="small muted" style="cursor:pointer">Ver muestra de caídos omitidos (${job.offlineSamples.length}${job.offline > job.offlineSamples.length ? ` de ${n(job.offline)}` : ''})</summary>
@@ -947,6 +953,7 @@ async function ownerContent(el, q) {
       <p class="small" style="margin:0 0 6px">
         <b>${rep.inserted}</b> nuevos · <b>${rep.updated}</b> actualizados${rep.skipped ? ` · <b>${rep.skipped}</b> duplicados omitidos` : ''}${rep.offline ? ` · <span class="badge bad">${rep.offline} caídos omitidos</span>` : ''}${rep.onlineChecked ? ` <span class="muted">(${rep.onlineChecked} enlaces verificados online)</span>` : ''}
       </p>
+      ${offlineReasonsHtml(rep.offlineReasons)}
       ${rep.offlineSamples?.length ? `<details open><summary class="small muted" style="cursor:pointer">Ver contenidos caídos omitidos (${rep.offlineSamples.length}${rep.offline > rep.offlineSamples.length ? ` de ${rep.offline}` : ''})</summary>
         <ul class="small muted" style="margin:6px 0 0;padding-left:18px">${rep.offlineSamples.map((x) => `<li><b>${esc(x.title)}</b> — ${esc(x.reason)}</li>`).join('')}</ul>
       </details>` : ''}

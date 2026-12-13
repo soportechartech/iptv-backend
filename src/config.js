@@ -27,8 +27,8 @@ export const config = {
   enableWebTv: process.env.ENABLE_WEB_TV === 'true',
   // Sesión del panel: cierre automático tras 10 minutos de inactividad (600 s)
   staffIdleSeconds: Math.max(5, Number(process.env.STAFF_IDLE_SECONDS ?? 600)),
-  // Verificador online de canales/películas/series antes de agregar
-  streamCheckTimeoutMs: Math.min(Math.max(Number(process.env.STREAM_CHECK_TIMEOUT_MS ?? 4500), 1000), 15000),
+  // Verificador online de canales/películas/series antes de agregar (8 s para dar margen a streams on-demand)
+  streamCheckTimeoutMs: Math.min(Math.max(Number(process.env.STREAM_CHECK_TIMEOUT_MS ?? 8000), 1500), 20000),
   allowPrivateStreamCheck: process.env.ALLOW_PRIVATE_STREAM_CHECK === 'true',
   // Clave gratuita de TMDB (opcional acá o configurable desde Ajustes del panel)
   tmdbApiKey: (process.env.TMDB_API_KEY ?? '').trim(),
