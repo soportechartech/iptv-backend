@@ -6,17 +6,26 @@
   <meta name="theme-color" content="#000000">
   <meta name="robots" content="noindex">
   <title>AstralTV · Panel</title>
-  <link rel="icon" href="logo.png?v=20261213-17" type="image/png">
-  <link rel="apple-touch-icon" href="logo.png?v=20261213-17">
-  <link rel="manifest" href="manifest.webmanifest?v=20261213-17">
-  <link rel="stylesheet" href="styles.css?v=20261213-17">
+  <link rel="icon" href="logo.png?v=20261220-18" type="image/png">
+  <link rel="apple-touch-icon" href="logo.png?v=20261220-18">
+  <link rel="manifest" href="manifest.webmanifest?v=20261220-18">
+  <link rel="stylesheet" href="styles.css?v=20261220-18">
 </head>
 <body>
   <section id="login" class="login hidden">
     <form data-form="login" autocomplete="off">
-      <div class="login-head"><h1 class="brand-row"><img class="brand-logo" src="logo.png?v=20261213-17" alt="AstralTV"><span id="loginBrand">AstralTV</span></h1><button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button></div>
-      <p>Ingresá con tu usuario de administrador o revendedor.</p>
-      <div id="loginNotice" class="hint hidden" style="margin:0 0 12px;color:var(--warn)"></div>
+      <div class="login-head">
+        <div class="brand-row">
+          <img class="brand-logo lg" src="logo.png?v=20261220-18" alt="AstralTV">
+          <div>
+            <h1 id="loginBrand">AstralTV</h1>
+            <div class="login-sub">Acceso seguro al panel</div>
+          </div>
+        </div>
+        <button class="btn sm shrink" type="button" data-act="toggleTheme">☀️ Claro</button>
+      </div>
+      <p class="login-desc">Ingresá con tu usuario de administrador o revendedor.</p>
+      <div id="loginNotice" class="hint hidden login-notice"></div>
       <input class="hp-field" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
       <label for="lu">Usuario</label>
       <input id="lu" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
@@ -31,23 +40,64 @@
         <input type="hidden" name="captchaId" id="captchaId">
         <input id="captchaInput" name="captchaAnswer" class="captcha-input" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Escribí los 5 caracteres" required>
       </div>
-      <button class="btn primary block" type="submit">Ingresar</button>
-      <p class="small muted" style="margin:12px 0 0;text-align:center">Protegido con CAPTCHA, bloqueo anti-fuerza bruta y cierre automático tras 10 min de inactividad.</p>
+      <button class="btn primary block" type="submit">Ingresar al panel</button>
+      <div class="login-pills">
+        <span>🛡️ CAPTCHA</span><span>·</span><span>🔒 Anti-fuerza bruta</span><span>·</span><span>⏱️ Cierre 10 min</span>
+      </div>
     </form>
   </section>
 
   <section id="app" class="app hidden">
-    <aside class="side">
-      <div class="brand"><div class="brand-row"><img class="brand-logo" src="logo.png?v=20261213-17" alt="AstralTV"><span id="brandName">AstralTV</span></div><small id="whoami"></small></div>
-      <nav class="nav" id="nav"></nav>
-      <div class="logout">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menuToggleBtn" class="btn sm menu-btn" type="button" data-act="toggleSidebar" aria-expanded="false" aria-controls="sideDrawer">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span id="menuToggleLbl">Menú</span>
+        </button>
+        <a class="brand-row top-brand" href="#/inicio">
+          <img class="brand-logo" src="logo.png?v=20261220-18" alt="AstralTV">
+          <div class="brand-stack">
+            <span id="brandName" class="brand-title">AstralTV</span>
+            <small id="mWho" class="m-sub"></small>
+          </div>
+        </a>
+        <span id="crumbLabel" class="crumb">/ Inicio</span>
+      </div>
+      <div class="topbar-right">
+        <span id="topRoleBadge" class="badge info top-role"></span>
+        <button id="topSettingsBtn" class="btn sm icon-btn hidden" type="button" data-act="go" data-href="#/ajustes" title="Ajustes del sistema" aria-label="Ajustes">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+        </button>
         <button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button>
-        <button class="btn sm" data-act="logout">Salir</button>
+        <button class="btn sm" type="button" data-act="logout">Salir</button>
+      </div>
+    </header>
+
+    <div class="side-backdrop" data-act="closeSidebar" aria-hidden="true"></div>
+
+    <aside class="side" id="sideDrawer" aria-label="Menú principal">
+      <div class="side-head">
+        <div class="brand-row">
+          <img class="brand-logo" src="logo.png?v=20261220-18" alt="AstralTV">
+          <div>
+            <div id="sideBrandName" class="brand-title">AstralTV</div>
+            <small id="whoami" class="side-role"></small>
+          </div>
+        </div>
+        <button class="btn xs icon-btn side-close" type="button" data-act="closeSidebar" title="Ocultar menú (Esc)" aria-label="Ocultar menú">✕</button>
+      </div>
+      <nav class="nav" id="nav"></nav>
+      <div class="side-foot">
+        <div id="sideUserCard" class="side-user"></div>
+        <div class="logout">
+          <button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button>
+          <button class="btn sm" type="button" data-act="logout">Salir</button>
+        </div>
       </div>
     </aside>
+
     <main class="main">
-      <div class="mtop"><span id="mWho"></span><span class="row-acts"><button class="btn sm" type="button" data-act="toggleTheme">☀️ Claro</button><button class="btn sm" data-act="logout">Salir</button></span></div>
-      <div id="view"></div>
+      <div id="view" class="view-inner"></div>
     </main>
   </section>
 
@@ -56,6 +106,6 @@
     <div class="modal-body" id="modalBody"></div>
   </dialog>
   <div id="toast" class="hidden"></div>
-  <script type="module" src="app.js?v=20261213-17"></script>
+  <script type="module" src="app.js?v=20261220-18"></script>
 </body>
 </html>

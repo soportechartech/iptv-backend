@@ -612,7 +612,7 @@ let flakyHits = 0;
 let strictInFlight = 0;
 const mockServer = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
-  if (u.pathname === '/live/ok.m3u8' || u.pathname === '/live/xuser/xpass/101.m3u8') {
+  if (u.pathname === '/live/ok.m3u8' || u.pathname === '/live/xuser/xpass/101.m3u8' || u.pathname === '/stream/dune') {
     res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
     res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg1.ts\n');
     return;
@@ -992,6 +992,161 @@ await step('Seguridad: robots.txt, cabeceras HTTP, CAPTCHA de un solo uso, honey
   assert.equal(p2.status, 200);
   assert.equal((await call('GET', new URL(p1.body.streamUrl).pathname, { redirect: 'manual' })).status, 410, 'el ticket previo del mismo equipo debe revocarse');
   assert.equal((await call('GET', new URL(p2.body.streamUrl).pathname, { redirect: 'manual' })).status, 302);
+});
+
+await step('M3U mixto automático (TV + 24/7 en TV + Películas + Series), reemplazo acotado y verifyScope=live', async () => {
+  const mixed = `#EXTM3U
+#EXTINF:-1 group-title="${P} Deportes",${P} ESPN Mixto
+${MOCK_URL}/live/ok.m3u8?mix=1&p=${P}
+#EXTINF:-1 group-title="${P} Cine 24/7",${P} HBO Cine 24/7
+${MOCK_URL}/live/ok.m3u8?mix=2&p=${P}
+#EXTINF:-1 group-title="${P} Terror",${P} El Conjuro (2013)
+${MOCK_URL}/movie/ok.mp4?mix=3&p=${P}
+#EXTINF:-1 group-title="${P} Peliculas Estreno",${P} Dune (2021)
+${MOCK_URL}/stream/dune?mix=4&p=${P}
+#EXTINF:-1 group-title="${P} Series Top",${P} Dark S01E01
+${MOCK_URL}/movie/ok.mp4?mix=5&p=${P}
+#EXTINF:-1 group-title="${P} Series Top",${P} Breaking Bad 1x02
+${MOCK_URL}/movie/ok.mp4?mix=6&p=${P}
+#EXTINF:-1 group-title="${P} Novelas",${P} El Chapo T1 Cap 3
+${MOCK_URL}/movie/ok.mp4?mix=7&p=${P}
+#EXTINF:-1 group-title="${P} Deportes",${P} Canal Caido Live
+${MOCK_URL}/live/dead.m3u8?mix=8&p=${P}`;
+  const imp = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: { m3uText: mixed, defaultType: 'auto', verifyOnline: true, verifyScope: 'live', verifySpeed: 'fast', skipDuplicates: true },
+  });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  assert.equal(imp.body.inserted, 7, JSON.stringify(imp.body));
+  assert.equal(imp.body.offline, 1, 'solo debe omitir el canal TV caído');
+  assert.deepEqual(imp.body.byType, { live: 2, movie: 2, series: 3 }, JSON.stringify(imp.body.byType));
+
+  // Verificar que Cine 24/7 quedó en TV en vivo y NO en películas
+  const liveItems = (await call('GET', `/api/owner/catalog/items?type=live&search=${encodeURIComponent(`${P} HBO`)}`, { token: owner })).body;
+  assert.ok(liveItems.some((x) => x.title === `${P} HBO Cine 24/7`), 'Cine 24/7 debe quedar en live');
+  const movieItems = (await call('GET', `/api/owner/catalog/items?type=movie&search=${encodeURIComponent(`${P} Dune`)}`, { token: owner })).body;
+  assert.ok(movieItems.some((x) => x.title === `${P} Dune (2021)`), 'grupo Peliculas Estreno debe ir a movie');
+  const serItems = (await call('GET', `/api/owner/catalog/items?type=series&search=${encodeURIComponent(`${P} El Chapo`)}`, { token: owner })).body;
+  assert.equal(serItems[0]?.metadata?.season, 1);
+  assert.equal(serItems[0]?.metadata?.episode, 3);
+
+  // Reemplazo acotado: reemplazar SOLO Películas no debe ocultar TV ni Series
+  const repMov = await call('POST', '/api/owner/catalog/import', {
+    token: owner,
+    body: {
+      m3uText: `#EXTM3U\n#EXTINF:-1 group-title="${P} Terror",${P} El Conjuro (2013)\n${MOCK_URL}/movie/ok.mp4?mix=3&p=${P}\n`,
+      defaultType: 'movie', strictType: true, mode: 'replace',
+    },
+  });
+  assert.equal(repMov.status, 200, JSON.stringify(repMov.body));
+  const hboAfter = (await call('GET', `/api/owner/catalog/items?type=live&search=${encodeURIComponent(`${P} HBO`)}`, { token: owner })).body[0];
+  assert.equal(hboAfter.hidden, false, 'replace en movie NO debe ocultar canales de live');
+  const duneAfter = (await call('GET', `/api/owner/catalog/items?type=movie&search=${encodeURIComponent(`${P} Dune`)}`, { token: owner })).body[0];
+  assert.equal(duneAfter.hidden, true, 'replace en movie debe ocultar películas ausentes');
+
+  // Limpiar categorías de esta prueba
+  const cats = (await call('GET', '/api/owner/catalog/categories', { token: owner })).body;
+  for (const name of [`${P} Deportes`, `${P} Cine 24/7`, `${P} Terror`, `${P} Peliculas Estreno`, `${P} Series Top`, `${P} Novelas`]) {
+    const c = cats.find((x) => x.name === name);
+    if (c) await call('DELETE', `/api/owner/catalog/categories/${c.id}`, { token: owner });
+  }
+});
+
+await step('Paginación real, filtros de estado, acciones en lote, renombrar/fusionar categorías y limpiador de caídos', async () => {
+  const c1 = (await call('POST', '/api/owner/catalog/categories', { token: owner, body: { name: `${P} CatA`, type: 'live' } })).body;
+  const c2 = (await call('POST', '/api/owner/catalog/categories', { token: owner, body: { name: `${P} CatB`, type: 'live' } })).body;
+  // Renombrar categoría + detectar duplicado con 409 (no 500)
+  const ren = await call('PATCH', `/api/owner/catalog/categories/${c1.id}`, { token: owner, body: { name: `${P} CatARen` } });
+  assert.equal(ren.status, 200); assert.equal(ren.body.name, `${P} CatARen`);
+  const dupRen = await call('PATCH', `/api/owner/catalog/categories/${c2.id}`, { token: owner, body: { name: `${P} CatARen` } });
+  assert.equal(dupRen.status, 409);
+
+  // Cargar 2 vivos + 2 caídos en CatARen y 1 vivo en CatB
+  const a1 = (await call('POST', '/api/owner/catalog/items', { token: owner, body: { type: 'live', title: `${P} Vivo1`, sourceUrl: `${MOCK_URL}/live/ok.m3u8?sc=1`, categoryId: c1.id } })).body;
+  const a2 = (await call('POST', '/api/owner/catalog/items', { token: owner, body: { type: 'live', title: `${P} Caido1`, sourceUrl: `${MOCK_URL}/live/dead.m3u8?sc=2`, categoryId: c1.id } })).body;
+  const a3 = (await call('POST', '/api/owner/catalog/items', { token: owner, body: { type: 'live', title: `${P} Caido2`, sourceUrl: `${MOCK_URL}/live/dead.m3u8?sc=3`, categoryId: c1.id } })).body;
+  await call('POST', '/api/owner/catalog/items', { token: owner, body: { type: 'live', title: `${P} VivoB`, sourceUrl: `${MOCK_URL}/live/ok.m3u8?sc=4`, categoryId: c2.id } });
+
+  // Fusionar CatB en CatARen
+  const mrg = await call('POST', `/api/owner/catalog/categories/${c2.id}/merge`, { token: owner, body: { targetCategoryId: c1.id } });
+  assert.equal(mrg.status, 200, JSON.stringify(mrg.body)); assert.equal(mrg.body.moved, 1);
+
+  // Paginación real (?paged=1) + bulk status
+  const pg1 = await call('GET', `/api/owner/catalog/items?categoryId=${c1.id}&paged=1&limit=2&offset=0`, { token: owner });
+  assert.equal(pg1.status, 200); assert.equal(pg1.body.total, 4); assert.equal(pg1.body.items.length, 2);
+
+  const bHide = await call('POST', '/api/owner/catalog/items/bulk-status', { token: owner, body: { itemIds: [a1.id], hidden: true } });
+  assert.equal(bHide.status, 200); assert.equal(bHide.body.updated, 1);
+  const onlyHidden = await call('GET', `/api/owner/catalog/items?categoryId=${c1.id}&status=hidden&paged=1`, { token: owner });
+  assert.equal(onlyHidden.body.total, 1);
+  await call('POST', '/api/owner/catalog/items/bulk-status', { token: owner, body: { itemIds: [a1.id], hidden: false } });
+
+  // Probar online en lote por itemIds
+  const bChk = await call('POST', '/api/owner/catalog/check-online', { token: owner, body: { itemIds: [a1.id, a2.id] } });
+  assert.equal(bChk.status, 200); assert.equal(bChk.body.online, 1); assert.equal(bChk.body.offline, 1);
+
+  // Escáner de caídos en segundo plano (action='hide') -> oculta los 2 caídos, deja los 2 vivos al aire
+  const scan1 = await call('POST', '/api/owner/catalog/scan-offline', { token: owner, body: { categoryId: c1.id, action: 'hide', verifySpeed: 'fast' } });
+  assert.equal(scan1.status, 202, JSON.stringify(scan1.body));
+  let sj = scan1.body.job;
+  for (let i = 0; i < 60 && sj.status === 'running'; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    sj = (await call('GET', `/api/owner/catalog/import-jobs/${sj.id}`, { token: owner })).body;
+  }
+  assert.equal(sj.status, 'done', JSON.stringify(sj));
+  assert.equal(sj.online, 2); assert.equal(sj.offline, 2); assert.equal(sj.hidden, 2);
+
+  // Escáner de caídos (action='delete', includeHidden=true) -> elimina los 2 caídos
+  const scan2 = await call('POST', '/api/owner/catalog/scan-offline', { token: owner, body: { categoryId: c1.id, action: 'delete', includeHidden: true } });
+  assert.equal(scan2.status, 202);
+  let sj2 = scan2.body.job;
+  for (let i = 0; i < 60 && sj2.status === 'running'; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    sj2 = (await call('GET', `/api/owner/catalog/import-jobs/${sj2.id}`, { token: owner })).body;
+  }
+  assert.equal(sj2.status, 'done'); assert.equal(sj2.deleted, 2);
+  await call('POST', `/api/owner/catalog/import-jobs/${sj2.id}/dismiss`, { token: owner });
+
+  // Bulk delete del restante + eliminar categoría
+  const rem = (await call('GET', `/api/owner/catalog/items?categoryId=${c1.id}&paged=1`, { token: owner })).body;
+  assert.equal(rem.total, 2);
+  const bDel = await call('POST', '/api/owner/catalog/items/bulk-delete', { token: owner, body: { itemIds: [rem.items[0].id] } });
+  assert.equal(bDel.status, 200); assert.equal(bDel.body.deletedItems, 1);
+  await call('DELETE', `/api/owner/catalog/categories/${c1.id}`, { token: owner });
+});
+
+await step('Circuit-breaker de host caído (rápido) y validaciones de panel (packs, ledger, búsqueda por WhatsApp)', async () => {
+  // Abrir y cerrar un puerto local para garantizar ECONNREFUSED inmediato sobre 15 URLs
+  const deadSrv = http.createServer();
+  await new Promise((r) => deadSrv.listen(0, '127.0.0.1', r));
+  const deadPort = deadSrv.address().port;
+  await new Promise((r) => deadSrv.close(r));
+  const deadUrls = Array.from({ length: 15 }, (_, i) => `http://127.0.0.1:${deadPort}/live/c${i}.m3u8`);
+  const t0 = Date.now();
+  const { checkStreamsBatch } = await import('../src/services/streamCheck.js');
+  const res = await checkStreamsBatch(deadUrls, { speed: 'fast' });
+  const ms = Date.now() - t0;
+  assert.equal(res.size, 15);
+  assert.ok([...res.values()].every((r) => !r.online));
+  assert.ok(ms < 4000, `circuit-breaker debió resolver en <4s, tardó ${ms}ms`);
+
+  // Validaciones de packs (400 en vez de 500)
+  assert.equal((await call('POST', '/api/owner/packs', { token: owner, body: { name: '', credits: 10, priceArs: 1000 } })).status, 400);
+  assert.equal((await call('POST', '/api/owner/packs', { token: owner, body: { name: 'Bad', credits: 10, priceArs: 0 } })).status, 400);
+  assert.equal((await call('PATCH', '/api/owner/packs/no-es-uuid', { token: owner, body: { name: 'X' } })).status, 404);
+
+  // Ledger fecha "Hasta" inclusiva y fecha inválida -> 400
+  const todayAR = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+  const ledToday = await call('GET', `/api/owner/ledger?resellerId=${resellerId}&from=${todayAR}&to=${todayAR}`, { token: owner });
+  assert.equal(ledToday.status, 200);
+  assert.ok(ledToday.body.length > 0, 'to=hoy debe incluir movimientos de hoy');
+  assert.equal((await call('GET', '/api/owner/ledger?from=fecha-mala', { token: owner })).status, 400);
+
+  // Búsqueda de clientes por número de WhatsApp
+  await call('PATCH', `/api/owner/customers/${monthly.id}`, { token: owner, body: { phone: '+54 9 351 777-8899' } });
+  const byPhone = await call('GET', '/api/owner/customers?search=3517778899', { token: owner });
+  assert.equal(byPhone.status, 200);
+  assert.ok(byPhone.body.some((c) => c.id === monthly.id), 'debe encontrar cliente por WhatsApp');
 });
 
 mockServer.close();
