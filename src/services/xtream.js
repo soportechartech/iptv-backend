@@ -121,6 +121,7 @@ export async function inspectXtream({ serverUrl, username, password, type = 'liv
 export async function importXtream({
   serverUrl, username, password, type = 'live', liveFormat = 'm3u8', asyncMode = 'auto',
   xtreamCategoryId = null, mode = 'merge', skipDuplicates = false, verifyOnline = false,
+  verifySpeed = 'fast',
   categoryId = null, categoryName = null, forceCategory = false,
 } = {}) {
   if (!VALID_TYPES.includes(type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
@@ -255,6 +256,7 @@ export async function importXtream({
     strictType: true,
     skipDuplicates,
     verifyOnline,
+    verifySpeed,
     categoryId,
     categoryName,
     forceCategory,

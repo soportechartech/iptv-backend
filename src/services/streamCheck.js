@@ -1,17 +1,19 @@
-// Verificador preciso y liviano de streams (canales en vivo, películas y series) antes de cargarlos al catálogo.
-// Diseñado para servidores IPTV reales:
-// - Limita la concurrencia POR HOST (1 en cuentas con credenciales/Xtream, 2 en CDNs) para no disparar max_connections ni 429/403.
-// - No envía Range en playlists HLS (.m3u8) ni streams en vivo; solo en VOD (.mp4/.mkv).
-// - Reintenta con User-Agent alternativo ante 401/403/405/406 y reintenta 1 vez ante timeouts/429/502/503.
+// Verificador rápido, preciso y liviano de streams (TV en vivo, películas y series).
+// Diseñado para servidores IPTV reales y listas grandes:
+// - Modo rápido (por defecto en lotes): paralelismo adaptativo por host, HEAD rápido en VOD (.mp4/.mkv),
+//   fallo inmediato ante errores definitivos (DNS/refused/TLS/404) y circuit-breaker si un host entero está caído.
+// - Auto-freno inteligente: si un host devuelve 403/429/503/509 (ej. max_connections=1), baja al instante
+//   a 1 conexión por host y reintenta en serie para evitar falsos caídos.
+// - Modo estricto: 1 conexión por host + timeout amplio (ideal para servidores IPTV muy sensibles).
 import { config } from '../config.js';
 import { HttpError } from '../errors.js';
 
-const UA_PRIMARY = 'VLC/3.0.20 LibVLC/3.0.20';
-const UA_FALLBACK = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+export const UA_PRIMARY = 'VLC/3.0.20 LibVLC/3.0.20';
+export const UA_FALLBACK = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function isBlockedHost(hostname) {
+export function isBlockedHost(hostname) {
   if (config.allowPrivateStreamCheck) return false;
   const h = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return true;
@@ -34,7 +36,7 @@ function isVodFilePath(rawUrl) {
   return /\.(mp4|mkv|avi|mov|webm|m4v|flv)$/.test(p);
 }
 
-/** Detecta URLs con credenciales de cuenta IPTV/Xtream (suelen tener límite de 1 conexión simultánea). */
+/** Detecta URLs con credenciales de cuenta IPTV/Xtream (suelen tener límite de conexiones simultáneas). */
 function looksAccountBound(rawUrl) {
   try {
     const u = new URL(rawUrl);
@@ -49,7 +51,7 @@ function looksAccountBound(rawUrl) {
 }
 
 /** Extrae encabezados incrustados estilo Kodi/IPTV: https://.../canal.m3u8|User-Agent=...&Referer=... */
-function splitPipeHeaders(rawUrl) {
+export function splitPipeHeaders(rawUrl) {
   const s = String(rawUrl ?? '').trim();
   const pipe = s.indexOf('|');
   if (pipe < 0) return { url: s, headers: {} };
@@ -59,19 +61,21 @@ function splitPipeHeaders(rawUrl) {
   for (const part of tail.split('&')) {
     const eq = part.indexOf('=');
     if (eq <= 0) continue;
-    const k = decodeURIComponent(part.slice(0, eq)).trim().toLowerCase();
-    const v = decodeURIComponent(part.slice(eq + 1)).trim();
-    if (k === 'user-agent' && v) headers.userAgent = v;
-    else if ((k === 'referer' || k === 'referrer') && v) headers.referer = v;
+    try {
+      const k = decodeURIComponent(part.slice(0, eq)).trim().toLowerCase();
+      const v = decodeURIComponent(part.slice(eq + 1)).trim();
+      if (k === 'user-agent' && v) headers.userAgent = v;
+      else if ((k === 'referer' || k === 'referrer') && v) headers.referer = v;
+    } catch { /* ignorar encabezado mal formado */ }
   }
   return { url, headers };
 }
 
 function looksBinaryMedia(bytes, contentType) {
   if (/^(video|audio)\//i.test(contentType)) return true;
-  if (contentType.includes('octet-stream') || contentType.includes('mp2t') || contentType.includes('mpegurl')) return true;
+  if (contentType.includes('octet-stream') || contentType.includes('mp2t') || contentType.includes('mpegurl') || contentType.includes('matroska')) return true;
   if (!bytes || !bytes.byteLength) return false;
-  // MPEG-TS sync byte 0x47 (en byte 0 o repetido cada 188 bytes)
+  // MPEG-TS sync byte 0x47
   if (bytes[0] === 0x47) return true;
   // MP4 / ISO BMFF ("ftyp" en offset 4)
   if (bytes.byteLength >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return true;
@@ -80,6 +84,26 @@ function looksBinaryMedia(bytes, contentType) {
   // FLV ("FLV")
   if (bytes.byteLength >= 3 && bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56) return true;
   return false;
+}
+
+function classifyNetworkError(err) {
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+    return { kind: 'timeout', definitive: false, reason: 'Sin respuesta (tiempo agotado)' };
+  }
+  const code = String(err?.cause?.code || err?.code || '').toUpperCase();
+  if (code === 'ENOTFOUND' || code === 'EAI_NONAME') {
+    return { kind: 'dns', definitive: true, reason: 'Dominio inexistente (DNS)' };
+  }
+  if (code === 'ECONNREFUSED') {
+    return { kind: 'refused', definitive: true, reason: 'Conexión rechazada por el servidor' };
+  }
+  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+    return { kind: 'unreachable', definitive: true, reason: 'Servidor inalcanzable' };
+  }
+  if (/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS/i.test(code)) {
+    return { kind: 'tls', definitive: true, reason: 'Certificado SSL/TLS inválido' };
+  }
+  return { kind: 'network', definitive: false, reason: 'No se pudo conectar con el servidor' };
 }
 
 async function readFirstChunk(res, { maxBytes = 2048, expectText = false } = {}) {
@@ -93,7 +117,7 @@ async function readFirstChunk(res, { maxBytes = 2048, expectText = false } = {})
       if (done || !value) break;
       chunks.push(value);
       total += value.byteLength;
-      // Para video/TS en vivo alcanza el primer bloque no vacío; para playlists leemos hasta 2 KB
+      // Para video/TS en vivo alcanza el primer bloque no vacío; para playlists leemos hasta 128-2048 B
       if (!expectText && total > 0) break;
       if (expectText && total >= 128) break;
     }
@@ -111,6 +135,28 @@ async function readFirstChunk(res, { maxBytes = 2048, expectText = false } = {})
     offset += len;
   }
   return out;
+}
+
+async function probeHead(url, { timeoutMs, userAgent, referer }) {
+  const headers = {
+    'user-agent': userAgent || UA_PRIMARY,
+    accept: '*/*',
+    connection: 'close',
+    ...(referer ? { referer } : {}),
+  };
+  const res = await fetch(url, {
+    method: 'HEAD',
+    redirect: 'follow',
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  res.body?.cancel?.().catch(() => {});
+  return {
+    status: res.status,
+    contentType: (res.headers.get('content-type') || '').toLowerCase(),
+    contentLength: res.headers.get('content-length'),
+    finalUrl: res.url || url,
+  };
 }
 
 async function probeOnce(url, { timeoutMs, useRange, userAgent, referer }) {
@@ -179,58 +225,105 @@ function evaluateProbe(p, latencyMs) {
 }
 
 /** Verifica si una URL de stream responde online y entrega contenido multimedia válido. */
-export async function checkStreamOnline(rawUrl, { timeoutMs = config.streamCheckTimeoutMs, headers = null, retry = true } = {}) {
+export async function checkStreamOnline(
+  rawUrl,
+  { timeoutMs = config.streamCheckTimeoutMs, headers = null, retry = true, speed = 'strict', onRateLimit = null, runSerializedRetry = null } = {},
+) {
   const split = splitPipeHeaders(rawUrl);
   const url = split.url;
   let parsed;
   try { parsed = new URL(url); } catch {
-    return { online: false, status: null, latencyMs: 0, reason: 'URL inválida' };
+    return { online: false, status: null, latencyMs: 0, reason: 'URL inválida', errorKind: 'invalid' };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { online: false, status: null, latencyMs: 0, reason: 'La URL debe empezar con http:// o https://' };
+    return { online: false, status: null, latencyMs: 0, reason: 'La URL debe empezar con http:// o https://', errorKind: 'invalid' };
   }
   if (isBlockedHost(parsed.hostname)) {
-    return { online: false, status: null, latencyMs: 0, reason: 'Dirección local no permitida para verificación' };
+    return { online: false, status: null, latencyMs: 0, reason: 'Dirección local no permitida para verificación', errorKind: 'blocked' };
   }
 
   const customUa = headers?.userAgent || split.headers.userAgent || null;
   const referer = headers?.referer || split.headers.referer || null;
-  const initialUseRange = isVodFilePath(url) && !isPlaylistPath(url);
+  const isVod = isVodFilePath(url) && !isPlaylistPath(url);
+  const isFast = speed === 'fast';
   const started = Date.now();
+
+  // Atajo liviano para archivos VOD (.mp4/.mkv/.avi): HEAD primero; si confirma media válida o 404/410, evita bajar cuerpo
+  if (isVod && isFast) {
+    try {
+      const h = await probeHead(url, { timeoutMs: Math.min(timeoutMs, 3500), userAgent: customUa || UA_PRIMARY, referer });
+      if (h.status === 404 || h.status === 410) {
+        return { online: false, status: h.status, latencyMs: Date.now() - started, reason: statusReason(h.status) };
+      }
+      if (h.status >= 200 && h.status < 300) {
+        if (h.contentLength === '0' || h.status === 204) {
+          return { online: false, status: h.status, latencyMs: Date.now() - started, reason: 'Stream vacío (sin datos)' };
+        }
+        const mediaCt = /^(video|audio)\//i.test(h.contentType) || h.contentType.includes('octet-stream') || h.contentType.includes('matroska');
+        const hasLen = h.contentLength && Number(h.contentLength) > 0 && !h.contentType.includes('text/');
+        if ((mediaCt || hasLen) && !h.contentType.includes('text/html')) {
+          return { online: true, status: h.status, latencyMs: Date.now() - started, contentType: h.contentType || null, reason: null };
+        }
+      }
+    } catch (err) {
+      const info = classifyNetworkError(err);
+      if (info.definitive) {
+        return { online: false, status: null, latencyMs: Date.now() - started, reason: info.reason, errorKind: info.kind };
+      }
+      // Timeout o error no definitivo en HEAD: cae al GET normal con timeout completo solo si no fue timeout
+      if (info.kind === 'timeout') {
+        return { online: false, status: null, latencyMs: Date.now() - started, reason: info.reason, errorKind: info.kind };
+      }
+    }
+  }
 
   const tryProbe = async ({ useRange, userAgent }) => {
     try {
       const p = await probeOnce(url, { timeoutMs, useRange, userAgent, referer });
       return { ok: true, p };
     } catch (err) {
-      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      const info = classifyNetworkError(err);
       return {
         ok: false,
-        transient: true,
+        transient: !info.definitive,
+        errorKind: info.kind,
         result: {
           online: false,
           status: null,
           latencyMs: Date.now() - started,
-          reason: isTimeout ? 'Sin respuesta (tiempo agotado)' : 'No se pudo conectar con el servidor',
+          reason: info.reason,
+          errorKind: info.kind,
         },
       };
     }
   };
 
-  let attempt = await tryProbe({ useRange: initialUseRange, userAgent: customUa || UA_PRIMARY });
+  let attempt = await tryProbe({ useRange: isVod, userAgent: customUa || UA_PRIMARY });
+
+  // Si un host respondió 403/429/503/509, avisar inmediatamente al lote para bajar a 1 conexión/host
+  const hitRateLimit = attempt.ok && [403, 429, 503, 509].includes(attempt.p.status);
+  if (hitRateLimit && onRateLimit) onRateLimit(attempt.p.status);
+
+  const execRetry = (fn) => (runSerializedRetry ? runSerializedRetry(fn) : fn());
 
   // Reintento 1: si rechazó Range o User-Agent (400/401/403/405/406/416/501), probar sin Range y con UA de navegador
   if (attempt.ok && [400, 401, 403, 405, 406, 416, 501].includes(attempt.p.status) && retry) {
     const nextUa = (customUa || UA_PRIMARY) === UA_FALLBACK ? UA_PRIMARY : UA_FALLBACK;
-    await sleep(150);
-    attempt = await tryProbe({ useRange: false, userAgent: nextUa });
+    attempt = await execRetry(async () => {
+      await sleep(hitRateLimit ? 180 : 80);
+      return tryProbe({ useRange: false, userAgent: nextUa });
+    });
   }
 
-  // Reintento 2: si fue error transitorio (429/502/503/504/509 o timeout/red), esperar y reintentar 1 vez
+  // Reintento 2: ante 429/502/503/504/509 siempre reintentar 1 vez; ante timeout/red solo en modo estricto
   const isTransientStatus = attempt.ok && [429, 502, 503, 504, 509].includes(attempt.p.status);
-  if ((attempt.transient || isTransientStatus) && retry) {
-    await sleep(isTransientStatus ? 900 : 500);
-    attempt = await tryProbe({ useRange: false, userAgent: customUa || UA_PRIMARY });
+  const shouldRetryNet = attempt.transient && (!isFast || attempt.errorKind === 'network');
+  if ((isTransientStatus || shouldRetryNet) && retry) {
+    if (isTransientStatus && onRateLimit) onRateLimit(attempt.p.status);
+    attempt = await execRetry(async () => {
+      await sleep(isTransientStatus ? (isFast ? 350 : 900) : 350);
+      return tryProbe({ useRange: false, userAgent: customUa || UA_PRIMARY });
+    });
   }
 
   if (!attempt.ok) return attempt.result;
@@ -238,22 +331,34 @@ export async function checkStreamOnline(rawUrl, { timeoutMs = config.streamCheck
 }
 
 /**
- * Verifica un lote de URLs en paralelo respetando límites POR HOST:
- * - Cuentas con credenciales/Xtream: máx. 1 conexión a la vez por servidor + pausa corta (evita falsos caídos por max_connections).
- * - Otros servidores/CDNs: máx. 2 conexiones a la vez por host (hasta `concurrency` globales entre hosts distintos).
- * - Throttling adaptativo: si un host devuelve 403/429/503/509, baja automáticamente a 1 conexión + 400 ms de pausa.
+ * Verifica un lote de URLs en paralelo con paralelismo adaptativo por host y circuit-breaker:
+ * - Modo 'fast' (por defecto): hasta 24 workers globales, 6 por CDN / 2 por cuenta IPTV, timeout ~4.5 s,
+ *   HEAD liviano en VOD, fallo inmediato en DNS/refused/TLS y corte automático si un host entero está muerto.
+ * - Si cualquier host devuelve 403/429/503/509, baja al instante a 1 conexión/host y serializa el reintento.
+ * - Modo 'strict': máx. 1 conexión/host en cuentas IPTV (2 en CDN) + timeout completo (8 s).
  */
 export async function checkStreamsBatch(
   urls,
-  { concurrency = 12, timeoutMs = config.streamCheckTimeoutMs, headersByUrl = null, onProgress = null, shouldStop = null } = {},
+  {
+    concurrency = null,
+    timeoutMs = null,
+    speed = 'fast',
+    headersByUrl = null,
+    onProgress = null,
+    shouldStop = null,
+  } = {},
 ) {
   const unique = [...new Set(urls.map((u) => String(u ?? '').trim()).filter(Boolean))];
   const results = new Map();
   if (!unique.length) return results;
 
-  // Agrupar por host y alternar (round-robin) para aprovechar paralelismo entre servidores distintos sin saturar uno solo
+  const isFast = speed !== 'strict';
+  const effConcurrency = concurrency ?? (isFast ? 24 : 10);
+  const effTimeout = timeoutMs ?? (isFast ? Math.min(config.streamCheckTimeoutMs, 4500) : config.streamCheckTimeoutMs);
+
+  // Agrupar por host y alternar (round-robin) para maximizar paralelismo entre servidores distintos
   const queuesByHost = new Map();
-  const hostState = new Map(); // host -> { active, max, delayMs, nextAllowedAt }
+  const hostState = new Map();
   for (const u of unique) {
     let host = 'other';
     try { host = new URL(splitPipeHeaders(u).url).host.toLowerCase(); } catch { /* noop */ }
@@ -262,9 +367,15 @@ export async function checkStreamsBatch(
       const account = looksAccountBound(u);
       hostState.set(host, {
         active: 0,
-        max: account ? 1 : 2,
-        delayMs: account ? 120 : 0,
+        max: isFast ? (account ? 2 : 6) : (account ? 1 : 2),
+        delayMs: isFast ? 0 : (account ? 80 : 0),
         nextAllowedAt: 0,
+        successes: 0,
+        httpReplies: 0,
+        consecutiveHardFails: 0,
+        consecutiveTimeouts: 0,
+        deadReason: null,
+        retryChain: Promise.resolve(),
       });
     }
     queuesByHost.get(host).push(u);
@@ -274,6 +385,22 @@ export async function checkStreamsBatch(
   let hostCursor = 0;
   let remaining = unique.length;
 
+  const markHostDead = (host, st, reason) => {
+    if (st.deadReason) return;
+    st.deadReason = reason;
+    // Vaciar de golpe los enlaces pendientes de este host caído para no desperdiciar segundos en cada uno
+    const qList = queuesByHost.get(host);
+    if (qList?.length) {
+      const drained = qList.splice(0, qList.length);
+      for (const u of drained) {
+        const res = { online: false, status: null, latencyMs: 0, reason, errorKind: 'host_dead' };
+        results.set(u, res);
+        remaining--;
+        if (onProgress) onProgress(u, res);
+      }
+    }
+  };
+
   const pickNext = () => {
     const now = Date.now();
     let earliestWait = Infinity;
@@ -282,6 +409,7 @@ export async function checkStreamsBatch(
       const qList = queuesByHost.get(h);
       if (!qList.length) continue;
       const st = hostState.get(h);
+      if (st.deadReason) continue;
       if (st.active >= st.max) continue;
       if (st.nextAllowedAt > now) {
         earliestWait = Math.min(earliestWait, st.nextAllowedAt - now);
@@ -292,29 +420,70 @@ export async function checkStreamsBatch(
       const url = qList.shift();
       return { host: h, url };
     }
-    return { waitMs: earliestWait === Infinity ? 40 : Math.min(earliestWait, 150) };
+    return { waitMs: earliestWait === Infinity ? 30 : Math.min(earliestWait, 120) };
   };
 
-  const workerCount = Math.min(Math.max(1, concurrency), unique.length);
+  const workerCount = Math.min(Math.max(1, effConcurrency), unique.length);
   const workers = Array.from({ length: workerCount }, async () => {
     while (remaining > 0) {
       if (shouldStop && shouldStop()) break;
       const next = pickNext();
       if (!next.url) {
+        if (remaining <= 0) break;
         await sleep(next.waitMs);
         continue;
       }
       const { host, url } = next;
       const st = hostState.get(host);
       try {
-        const hdrs = headersByUrl?.get?.(url) || null;
-        const r = await checkStreamOnline(url, { timeoutMs, headers: hdrs });
-        results.set(url, r);
-        // Throttling adaptativo si este servidor nos limitó conexiones
-        if (!r.online && [403, 429, 503, 509].includes(r.status)) {
-          st.max = 1;
-          st.delayMs = Math.max(st.delayMs, 350);
+        if (st.deadReason) {
+          const res = { online: false, status: null, latencyMs: 0, reason: st.deadReason, errorKind: 'host_dead' };
+          results.set(url, res);
+          if (onProgress) onProgress(url, res);
+          continue;
         }
+        const hdrs = headersByUrl?.get?.(url) || null;
+        const onRateLimit = () => {
+          st.max = 1;
+          st.delayMs = Math.max(st.delayMs, isFast ? 120 : 250);
+        };
+        const runSerializedRetry = (fn) => {
+          const nextStep = st.retryChain.then(fn, fn);
+          st.retryChain = nextStep.then(() => {}, () => {});
+          return nextStep;
+        };
+        const r = await checkStreamOnline(url, {
+          timeoutMs: effTimeout,
+          headers: hdrs,
+          speed,
+          onRateLimit,
+          runSerializedRetry,
+        });
+        results.set(url, r);
+
+        if (r.online) {
+          st.successes++;
+          st.httpReplies++;
+          st.consecutiveHardFails = 0;
+          st.consecutiveTimeouts = 0;
+        } else if (r.status) {
+          st.httpReplies++;
+          st.consecutiveHardFails = 0;
+          st.consecutiveTimeouts = 0;
+          if ([403, 429, 503, 509].includes(r.status)) onRateLimit();
+        } else if (r.errorKind === 'dns' || r.errorKind === 'refused' || r.errorKind === 'unreachable' || r.errorKind === 'tls') {
+          st.consecutiveHardFails++;
+          const threshold = r.errorKind === 'dns' ? 2 : 3;
+          if (st.httpReplies === 0 && st.consecutiveHardFails >= threshold) {
+            markHostDead(host, st, `${r.reason} (servidor caído)`);
+          }
+        } else if (r.errorKind === 'timeout' || r.errorKind === 'network') {
+          st.consecutiveTimeouts++;
+          if (st.httpReplies === 0 && st.consecutiveTimeouts >= 8) {
+            markHostDead(host, st, 'Servidor sin respuesta (caído)');
+          }
+        }
+
         if (onProgress) onProgress(url, r);
       } finally {
         st.active--;

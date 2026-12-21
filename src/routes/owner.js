@@ -7,13 +7,32 @@ import { activatePairing } from '../services/pairing.js';
 import { buildSummary } from '../services/summary.js';
 import { releaseAllScreens, activeScreensNamed, listDevices, revokeDevice } from '../services/screens.js';
 import { getSettings, updateSettings } from '../services/settings.js';
-import { importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem, createCatalogCategory, deleteCatalogCategory, moveCatalogItems, clearCatalogItems, checkCatalogDuplicate, checkCatalogOnline } from '../services/catalog.js';
+import {
+  importM3U, createCatalogItem, updateCatalogItem, deleteCatalogItem,
+  createCatalogCategory, updateCatalogCategory, mergeCatalogCategories, deleteCatalogCategory,
+  moveCatalogItems, bulkUpdateCatalogItems, bulkDeleteCatalogItems, clearCatalogItems,
+  listCatalogItems, checkCatalogDuplicate, checkCatalogOnline, scanCatalogOffline,
+} from '../services/catalog.js';
 import { getActiveImportJob, getImportJob, cancelImportJob, dismissImportJob } from '../services/importJobs.js';
 import { inspectXtream, importXtream } from '../services/xtream.js';
 import { enrichCatalogItem, enrichCatalogBatch } from '../services/tmdb.js';
 import { normUsername, checkPassword, intIn } from '../util.js';
 
 const MANUAL_SOURCES = ['manual_transfer', 'manual_cash', 'manual_usdt', 'manual_adjust', 'bonus'];
+
+function parseDateBound(raw, { endOfDay = false } = {}) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  // Fecha calendario YYYY-MM-DD en horario Argentina (-03:00): "Hasta" incluye el día completo
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const start = new Date(`${s}T00:00:00-03:00`);
+    if (Number.isNaN(start.getTime())) throw new HttpError(400, 'invalid_date', 'Fecha inválida');
+    return endOfDay ? new Date(start.getTime() + 86400000).toISOString() : start.toISOString();
+  }
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) throw new HttpError(400, 'invalid_date', 'Fecha inválida');
+  return d.toISOString();
+}
 
 export default async function ownerRoutes(app) {
   app.addHook('preHandler', staff('owner'));
@@ -64,8 +83,14 @@ export default async function ownerRoutes(app) {
     if (b.password !== undefined) add('password_hash', await hashPassword(checkPassword(b.password, 8)));
     if (!sets.length) throw new HttpError(400, 'nothing_to_update', 'Nada para actualizar');
     params.push(req.params.id);
-    const r = await q(`update users set ${sets.join(', ')}, updated_at=now() where id=$${params.length} and role='reseller'
-                       returning id, username, status, suspend_policy, daily_demo_limit, credit_balance`, params);
+    let r;
+    try {
+      r = await q(`update users set ${sets.join(', ')}, updated_at=now() where id=$${params.length} and role='reseller'
+                   returning id, username, status, suspend_policy, daily_demo_limit, credit_balance`, params);
+    } catch (err) {
+      if (err.code === '22P02') throw new HttpError(404, 'reseller_not_found', 'Revendedor no encontrado');
+      throw err;
+    }
     if (!r.rowCount) throw new HttpError(404, 'reseller_not_found', 'Revendedor no encontrado');
     return r.rows[0];
   });
@@ -83,14 +108,21 @@ export default async function ownerRoutes(app) {
     const { resellerId, from, to, limit = 200, offset = 0 } = req.query;
     const where = [], params = [];
     if (resellerId) { params.push(resellerId); where.push(`l.reseller_id=$${params.length}`); }
-    if (from) { params.push(from); where.push(`l.created_at >= $${params.length}`); }
-    if (to) { params.push(to); where.push(`l.created_at < $${params.length}`); }
-    params.push(Math.min(Number(limit) || 200, 1000), Number(offset) || 0);
-    const r = await q(`
-      select l.*, r.username as reseller, c.username as customer, a.username as actor
-        from credit_ledger l join users r on r.id=l.reseller_id left join users c on c.id=l.customer_id left join users a on a.id=l.actor_id
-       ${where.length ? 'where ' + where.join(' and ') : ''} order by l.created_at desc limit $${params.length - 1} offset $${params.length}`, params);
-    return r.rows;
+    const fromIso = parseDateBound(from, { endOfDay: false });
+    const toIso = parseDateBound(to, { endOfDay: true });
+    if (fromIso) { params.push(fromIso); where.push(`l.created_at >= $${params.length}`); }
+    if (toIso) { params.push(toIso); where.push(`l.created_at < $${params.length}`); }
+    params.push(Math.min(Math.max(Number(limit) || 200, 1), 1000), Math.max(Number(offset) || 0, 0));
+    try {
+      const r = await q(`
+        select l.*, r.username as reseller, c.username as customer, a.username as actor
+          from credit_ledger l join users r on r.id=l.reseller_id left join users c on c.id=l.customer_id left join users a on a.id=l.actor_id
+         ${where.length ? 'where ' + where.join(' and ') : ''} order by l.created_at desc limit $${params.length - 1} offset $${params.length}`, params);
+      return r.rows;
+    } catch (err) {
+      if (err.code === '22P02') return [];
+      throw err;
+    }
   });
 
   // ---------- Transferencias informadas por revendedores ----------
@@ -99,7 +131,9 @@ export default async function ownerRoutes(app) {
     return (await q(`select t.*, u.username as reseller from transfer_reports t join users u on u.id=t.reseller_id where t.status=$1 order by t.created_at`, [status])).rows;
   });
   app.post('/api/owner/transfer-reports/:id/approve', async (req) => tx(async (c) => {
-    const t = (await c.query(`select * from transfer_reports where id=$1 for update`, [req.params.id])).rows[0];
+    let t;
+    try { t = (await c.query(`select * from transfer_reports where id=$1 for update`, [req.params.id])).rows[0]; }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'report_not_pending', 'Aviso inexistente o ya resuelto'); throw err; }
     if (!t || t.status !== 'pending') throw new HttpError(404, 'report_not_pending', 'Aviso inexistente o ya resuelto');
     const credits = intIn(req.body?.credits ?? t.credits_requested, 1, 100000, 'credits');
     const src = { transfer: 'manual_transfer', cash: 'manual_cash', usdt: 'manual_usdt' }[t.method];
@@ -109,7 +143,13 @@ export default async function ownerRoutes(app) {
     return { approved: true, credits, balance: adj.balance };
   }));
   app.post('/api/owner/transfer-reports/:id/reject', async (req) => {
-    const r = await q(`update transfer_reports set status='rejected', resolved_by=$1, resolved_at=now(), resolution_note=$2 where id=$3 and status='pending' returning id`, [req.user.id, req.body?.note ?? null, req.params.id]);
+    let r;
+    try {
+      r = await q(`update transfer_reports set status='rejected', resolved_by=$1, resolved_at=now(), resolution_note=$2 where id=$3 and status='pending' returning id`, [req.user.id, req.body?.note ?? null, req.params.id]);
+    } catch (err) {
+      if (err.code === '22P02') throw new HttpError(404, 'report_not_pending', 'Aviso inexistente o ya resuelto');
+      throw err;
+    }
     if (!r.rowCount) throw new HttpError(404, 'report_not_pending', 'Aviso inexistente o ya resuelto');
     return { rejected: true };
   });
@@ -118,15 +158,40 @@ export default async function ownerRoutes(app) {
   app.get('/api/owner/packs', async () => (await q('select * from credit_packs order by sort_order, credits')).rows);
   app.post('/api/owner/packs', async (req) => {
     const b = req.body ?? {};
-    const r = await q(`insert into credit_packs (name, tier, credits, price_ars, active, sort_order) values ($1,$2,$3,$4,coalesce($5,true),coalesce($6,0)) returning *`,
-      [b.name, b.tier ?? null, intIn(b.credits, 1, 100000, 'credits'), b.priceArs, b.active, b.sortOrder]);
+    const name = String(b.name ?? '').trim().slice(0, 120);
+    if (!name) throw new HttpError(400, 'name_required', 'Ingresá el nombre del pack');
+    const credits = intIn(b.credits, 1, 100000, 'credits');
+    const priceArs = Number(b.priceArs);
+    if (!Number.isFinite(priceArs) || priceArs <= 0) throw new HttpError(400, 'invalid_price', 'El precio debe ser mayor a 0');
+    const sortOrder = b.sortOrder === undefined || b.sortOrder === null || b.sortOrder === '' ? 0 : intIn(b.sortOrder, -10000, 10000, 'sortOrder');
+    const tier = b.tier && String(b.tier).trim() ? String(b.tier).trim().slice(0, 60) : null;
+    const r = await q(`insert into credit_packs (name, tier, credits, price_ars, active, sort_order) values ($1,$2,$3,$4,coalesce($5,true),$6) returning *`,
+      [name, tier, credits, priceArs, b.active === undefined ? true : Boolean(b.active), sortOrder]);
     return r.rows[0];
   });
   app.patch('/api/owner/packs/:id', async (req) => {
     const b = req.body ?? {};
-    const r = await q(`update credit_packs set name=coalesce($1,name), tier=coalesce($2,tier), credits=coalesce($3,credits), price_ars=coalesce($4,price_ars),
-                         active=coalesce($5,active), sort_order=coalesce($6,sort_order) where id=$7 returning *`,
-      [b.name, b.tier, b.credits, b.priceArs, b.active, b.sortOrder, req.params.id]);
+    const sets = [], params = [];
+    const add = (col, v) => { params.push(v); sets.push(`${col}=$${params.length}`); };
+    if (b.name !== undefined) {
+      const name = String(b.name ?? '').trim().slice(0, 120);
+      if (!name) throw new HttpError(400, 'name_required', 'El nombre del pack no puede quedar vacío');
+      add('name', name);
+    }
+    if (b.tier !== undefined) add('tier', b.tier && String(b.tier).trim() ? String(b.tier).trim().slice(0, 60) : null);
+    if (b.credits !== undefined) add('credits', intIn(b.credits, 1, 100000, 'credits'));
+    if (b.priceArs !== undefined) {
+      const priceArs = Number(b.priceArs);
+      if (!Number.isFinite(priceArs) || priceArs <= 0) throw new HttpError(400, 'invalid_price', 'El precio debe ser mayor a 0');
+      add('price_ars', priceArs);
+    }
+    if (b.active !== undefined) add('active', Boolean(b.active));
+    if (b.sortOrder !== undefined) add('sort_order', intIn(b.sortOrder, -10000, 10000, 'sortOrder'));
+    if (!sets.length) throw new HttpError(400, 'nothing_to_update', 'Nada para actualizar');
+    params.push(req.params.id);
+    let r;
+    try { r = await q(`update credit_packs set ${sets.join(', ')} where id=$${params.length} returning *`, params); }
+    catch (err) { if (err.code === '22P02') throw new HttpError(404, 'pack_not_found', 'Pack no encontrado'); throw err; }
     if (!r.rowCount) throw new HttpError(404, 'pack_not_found', 'Pack no encontrado');
     return r.rows[0];
   });
@@ -164,40 +229,32 @@ export default async function ownerRoutes(app) {
     if (r?.async) reply.code(202);
     return r;
   });
+  app.post('/api/owner/catalog/scan-offline', async (req, reply) => {
+    const r = await scanCatalogOffline(req.body ?? {});
+    if (r?.async) reply.code(202);
+    return r;
+  });
   app.get('/api/owner/catalog/import-jobs/active', async () => ({ job: getActiveImportJob() }));
   app.get('/api/owner/catalog/import-jobs/:id', async (req) => getImportJob(req.params.id));
   app.post('/api/owner/catalog/import-jobs/:id/cancel', async (req) => cancelImportJob(req.params.id));
   app.post('/api/owner/catalog/import-jobs/:id/dismiss', async (req) => dismissImportJob(req.params.id));
-  app.get('/api/owner/catalog/categories', async () => (await q(`select c.*, count(i.id) as items from catalog_categories c left join catalog_items i on i.category_id=c.id group by c.id order by c.type, c.sort_order`)).rows);
+  app.get('/api/owner/catalog/categories', async () => (await q(`select c.*, count(i.id) as items from catalog_categories c left join catalog_items i on i.category_id=c.id group by c.id order by c.type, c.sort_order, c.name`)).rows);
   app.post('/api/owner/catalog/categories', async (req) => createCatalogCategory(req.body ?? {}));
-  app.patch('/api/owner/catalog/categories/:id', async (req) => {
-    const b = req.body ?? {};
-    const r = await q(`update catalog_categories set name=coalesce($1,name), sort_order=coalesce($2,sort_order), hidden=coalesce($3,hidden) where id=$4 returning *`, [b.name, b.sortOrder, b.hidden, req.params.id]);
-    if (!r.rowCount) throw new HttpError(404, 'category_not_found', 'Categoría no encontrada');
-    return r.rows[0];
-  });
+  app.patch('/api/owner/catalog/categories/:id', async (req) => updateCatalogCategory(req.params.id, req.body ?? {}));
+  app.post('/api/owner/catalog/categories/:id/merge', async (req) => mergeCatalogCategories(req.params.id, req.body?.targetCategoryId));
   app.delete('/api/owner/catalog/categories/:id', async (req) => deleteCatalogCategory(req.params.id));
-  app.get('/api/owner/catalog/items', async (req) => {
-    const params = [`%${(req.query.search ?? '').toLowerCase()}%`];
-    let where = 'lower(i.title) like $1';
-    if (req.query.categoryId) { params.push(req.query.categoryId); where += ` and i.category_id=$${params.length}`; }
-    if (req.query.type) {
-      if (!['live', 'movie', 'series'].includes(req.query.type)) throw new HttpError(400, 'invalid_type', 'type: live, movie o series');
-      params.push(req.query.type); where += ` and i.type=$${params.length}`;
-    }
-    const maxLimit = req.query.categoryId ? 2000 : 500;
-    const limit = Math.min(Math.max(Number(req.query.limit) || maxLimit, 1), 2000);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
-    params.push(limit, offset);
-    try {
-      return (await q(
-        `select i.*, c.name as category_name
-           from catalog_items i left join catalog_categories c on c.id=i.category_id
-          where ${where} order by i.sort_order, i.title limit $${params.length - 1} offset $${params.length}`, params)).rows;
-    } catch (err) {
-      if (err.code === '22P02') return [];
-      throw err;
-    }
+  app.get('/api/owner/catalog/items', async (req, reply) => {
+    const res = await listCatalogItems({
+      search: req.query.search ?? '',
+      categoryId: req.query.categoryId ?? '',
+      type: req.query.type ?? '',
+      status: req.query.status ?? '',
+      limit: req.query.limit,
+      offset: req.query.offset,
+    });
+    reply.header('X-Total-Count', String(res.total));
+    if (req.query.paged === '1' || req.query.paged === 'true') return res;
+    return res.items;
   });
   app.get('/api/owner/catalog/check-duplicate', async (req) => checkCatalogDuplicate({
     type: req.query.type || 'live',
@@ -213,6 +270,8 @@ export default async function ownerRoutes(app) {
   app.post('/api/owner/catalog/check-online', async (req) => checkCatalogOnline(req.body ?? {}));
   app.post('/api/owner/catalog/items', async (req) => createCatalogItem(req.body ?? {}));
   app.post('/api/owner/catalog/items/move', async (req) => moveCatalogItems(req.body ?? {}));
+  app.post('/api/owner/catalog/items/bulk-status', async (req) => bulkUpdateCatalogItems(req.body ?? {}));
+  app.post('/api/owner/catalog/items/bulk-delete', async (req) => bulkDeleteCatalogItems(req.body ?? {}));
   app.post('/api/owner/catalog/items/:id/enrich', async (req) => enrichCatalogItem(req.params.id, { force: req.body?.force !== false }));
   app.post('/api/owner/catalog/enrich', async (req) => enrichCatalogBatch(req.body ?? {}));
   app.patch('/api/owner/catalog/items/:id', async (req) => updateCatalogItem(req.params.id, req.body ?? {}));
@@ -227,16 +286,36 @@ export default async function ownerRoutes(app) {
   app.get('/api/owner/app-versions', async () => (await q('select * from app_versions order by version_code desc')).rows);
   app.post('/api/owner/app-versions', async (req) => {
     const b = req.body ?? {};
+    const versionName = String(b.versionName ?? '').trim().slice(0, 40);
+    const apkUrl = String(b.apkUrl ?? '').trim();
+    if (!versionName) throw new HttpError(400, 'version_name_required', 'Ingresá el nombre de versión');
+    if (!/^https?:\/\/.+/i.test(apkUrl)) throw new HttpError(400, 'invalid_apk_url', 'La URL del APK debe empezar con http:// o https://');
     const r = await q(`insert into app_versions (version_code, version_name, apk_url, notes, mandatory) values ($1,$2,$3,$4,coalesce($5,false)) returning *`,
-      [intIn(b.versionCode, 1, 1e9, 'versionCode'), b.versionName, b.apkUrl, b.notes ?? null, b.mandatory]);
+      [intIn(b.versionCode, 1, 1e9, 'versionCode'), versionName, apkUrl, b.notes ?? null, b.mandatory]);
     return r.rows[0];
   });
   app.get('/api/owner/announcements', async () => (await q('select * from announcements order by created_at desc limit 100')).rows);
   app.post('/api/owner/announcements', async (req) => {
     const b = req.body ?? {};
-    if (!b.message) throw new HttpError(400, 'message_required', 'Falta el mensaje');
-    return (await q(`insert into announcements (message, starts_at, ends_at) values ($1, coalesce($2, now()), $3) returning *`, [b.message, b.startsAt ?? null, b.endsAt ?? null])).rows[0];
+    const message = String(b.message ?? '').trim().slice(0, 300);
+    if (!message) throw new HttpError(400, 'message_required', 'Falta el mensaje');
+    const startsAt = b.startsAt ? parseDateBound(b.startsAt) : null;
+    const endsAt = b.endsAt ? parseDateBound(b.endsAt) : null;
+    return (await q(`insert into announcements (message, starts_at, ends_at) values ($1, coalesce($2, now()), $3) returning *`, [message, startsAt, endsAt])).rows[0];
   });
-  app.patch('/api/owner/announcements/:id', async (req) => (await q(`update announcements set active=coalesce($1,active), message=coalesce($2,message), ends_at=coalesce($3,ends_at) where id=$4 returning *`,
-    [req.body?.active, req.body?.message, req.body?.endsAt, req.params.id])).rows[0] ?? null);
+  app.patch('/api/owner/announcements/:id', async (req) => {
+    const b = req.body ?? {};
+    const endsAt = b.endsAt !== undefined ? (b.endsAt ? parseDateBound(b.endsAt) : null) : undefined;
+    try {
+      const r = await q(
+        `update announcements set active=coalesce($1,active), message=coalesce($2,message), ends_at=case when $3::boolean then $4 else ends_at end where id=$5 returning *`,
+        [b.active, b.message, endsAt !== undefined, endsAt ?? null, req.params.id],
+      );
+      if (!r.rowCount) throw new HttpError(404, 'announcement_not_found', 'Aviso no encontrado');
+      return r.rows[0];
+    } catch (err) {
+      if (err.code === '22P02') throw new HttpError(404, 'announcement_not_found', 'Aviso no encontrado');
+      throw err;
+    }
+  });
 }

@@ -49,7 +49,19 @@ export async function listCustomers({ parentId = null, filter = 'all', search = 
   const where = [`u.role='customer'`];
   const params = [];
   if (parentId) { params.push(parentId); where.push(`u.parent_id=$${params.length}`); }
-  if (search) { params.push(`%${search.toLowerCase()}%`); where.push(`(u.username like $${params.length} or lower(coalesce(u.display_name,'')) like $${params.length})`); }
+  if (search) {
+    const raw = String(search).trim().toLowerCase();
+    const digits = raw.replace(/\D/g, '');
+    params.push(`%${raw}%`);
+    const pTxt = `$${params.length}`;
+    if (digits.length >= 3) {
+      params.push(`%${digits}%`);
+      const pDig = `$${params.length}`;
+      where.push(`(u.username like ${pTxt} or lower(coalesce(u.display_name,'')) like ${pTxt} or lower(coalesce(u.phone,'')) like ${pTxt} or regexp_replace(coalesce(u.phone,''), '\\D', '', 'g') like ${pDig})`);
+    } else {
+      where.push(`(u.username like ${pTxt} or lower(coalesce(u.display_name,'')) like ${pTxt} or lower(coalesce(u.phone,'')) like ${pTxt})`);
+    }
+  }
   const active = `u.status='active' and s.status='active' and s.expires_at > now()`;
   if (filter === 'active') where.push(active);
   else if (filter === 'demos') where.push(`${active} and s.is_demo`);
